@@ -7,6 +7,7 @@ const fs = require('fs-extra');
 const db = require('./database');
 const qcDb = require('./qc-database');
 const manager = require('./manager');
+const activityHistory = require('./utils/activity-history');
 const { isJxlPage, previewJxlEntry } = require('./utils/jxl-preview-utils');
 const { resolveSchedulerTimezone, schedulerDateValue, elapsedSecondsBetween, resolveElapsedSeconds, calculateNextCronRun, describeCronSchedule, parseScheduleStartTime, buildPresetCron, normalizeScheduleStartTime, cronRunsAtMidnight, inferSchedulePreset } = require('./utils/scheduler-utils');
 
@@ -343,6 +344,18 @@ function refreshScheduler() {
 
 app.get('/api/health', (req, res) => res.json({ ok: true, running: manager.isPipelineRunning(), version: require('./package.json').version }));
 
+app.get('/api/history', (req, res) => {
+    try {
+        const timezone = getSchedulerTimezone();
+        res.json({ ...activityHistory.list({ ...req.query, timeZone: timezone }), timezone });
+    } catch (error) { sendError(res, error, 400); }
+});
+
+app.post('/api/history/:id/undo-qc', (req, res) => {
+    try { res.json(activityHistory.undoQcDismissal(req.params.id)); }
+    catch (error) { sendError(res, error, 409); }
+});
+
 app.get('/api/logs', (req, res) => {
     try {
         const rows = db.prepare('SELECT id, timestamp, message, type FROM job_log ORDER BY id DESC LIMIT 200').all();
@@ -403,6 +416,9 @@ app.get('/api/comicinfo/templates', (req, res) => {
 app.post('/api/comicinfo/templates', (req, res) => {
     try {
         const result = manager.saveComicInfoTemplate(req.body?.series || '', req.body?.xml || '');
+        const series = String(req.body?.series || '').trim();
+        activityHistory.record({ category: 'metadata', action: 'template_saved', origin: 'manual', series,
+            summary: series ? `Saved a ComicInfo template for ${series}.` : 'Saved the global ComicInfo template.' });
         res.json(result);
     } catch (error) { sendError(res, error, 400); }
 });
@@ -421,6 +437,7 @@ app.post('/api/settings/schedule', (req, res) => {
             saveSchedulerState({ schedulePreset: 'off', cronSchedule: '' });
             refreshScheduler();
             manager.log('Automation schedule disabled by user.');
+            activityHistory.record({ category: 'settings', action: 'schedule_disabled', origin: 'manual', summary: 'Disabled the processing schedule.' });
             return res.json({ success: true, preset: 'off', startTime: String(req.body?.startTime || '02:30'), cronSchedule: '', timezone: getSchedulerTimezone() });
         }
         const start = parseScheduleStartTime(req.body?.startTime || '02:30');
@@ -439,11 +456,15 @@ app.post('/api/settings/schedule', (req, res) => {
         saveSchedulerState({ schedulePreset: preset, scheduleStartTime: effectiveStartTime, cronSchedule: schedule });
         refreshScheduler();
         manager.log(`Automation schedule updated: ${describeCronSchedule(schedule)}${preset !== 'custom' ? `; configured start/offset ${effectiveStartTime}` : ''} (${schedule}, ${getSchedulerTimezone()}).`);
+        activityHistory.record({ category: 'settings', action: 'schedule_changed', origin: 'manual',
+            summary: `Updated the processing schedule to ${describeCronSchedule(schedule)} (${getSchedulerTimezone()}).`,
+            details: { preset, startTime: effectiveStartTime, timeZone: getSchedulerTimezone() } });
         res.json({ success: true, preset, startTime: effectiveStartTime, cronSchedule: schedule, timezone: getSchedulerTimezone() });
     } catch (error) { sendError(res, error, 400); }
 });
 
 const { AUTO_QC_ACTION_KEYS } = require('./utils/automatic-qc-utils');
+const { settingHistory } = require('./utils/history-setting-labels');
 const { unsupportedImagesInDirectory, describeUnsupportedImages } = require('./utils/image-format-utils');
 
 const notificationSettingKeys = [
@@ -453,7 +474,7 @@ const notificationSettingKeys = [
 ];
 const allowedSettings = new Set([
     'sourceRoot', 'destination', 'sourceFolderMode', 'webhookUrl', 'cronSchedule', 'pipelineOrder',
-    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'logRetention', 'schedulerTimezone',
+    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'historyAutoPrune', 'historyRetentionDays', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'logRetention', 'schedulerTimezone',
     'logFileMaxMB', 'minimumFileAgeSeconds', ...notificationSettingKeys
 ]);
 app.post('/api/settings', (req, res) => {
@@ -477,10 +498,13 @@ app.post('/api/settings', (req, res) => {
                 return sendError(res, new Error('Automatic QC actions must be enabled or disabled.'), 400);
             }
         }
-        if (key === 'recoveryAutoExpire' && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
-            return sendError(res, new Error('Recovery auto-expiration must be enabled or disabled.'), 400);
+        if (['recoveryAutoExpire', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers'].includes(key) && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
+            return sendError(res, new Error('Setting must be enabled or disabled.'), 400);
         }
-        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
+        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
+        if (key === 'historyRetentionDays' && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 3650)) {
+            return sendError(res, new Error('History retention must be from 1 to 3650 days.'), 400);
+        }
         if (key === 'backupRetentionDays' && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 365)) {
             return sendError(res, new Error('Recovery retention must be from 1 to 365 whole days.'), 400);
         }
@@ -496,7 +520,12 @@ app.post('/api/settings', (req, res) => {
         if (key === 'minimumFileAgeSeconds' && (!Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 3600)) {
             return sendError(res, new Error('Download stability delay must be from 0 to 3600 seconds.'), 400);
         }
+        const oldValue = db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value;
         db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, value);
+        if (oldValue !== value) {
+            const description = settingHistory(key, oldValue, value);
+            activityHistory.record({ category: 'settings', action: 'setting_changed', origin: 'manual', ...description });
+        }
         if (key === 'cronSchedule') {
             const inferred = inferSchedulePreset(value);
             saveSchedulerState({ schedulePreset: inferred.preset, scheduleStartTime: inferred.startTime });
@@ -773,8 +802,8 @@ app.post('/api/conflicts/:id/resolve', asyncRoute(async (req, res) => {
 
 app.get('/api/issues/:id/pages', asyncRoute(async (req, res) => res.json(await manager.getIssueArchivePages(req.params.id))));
 app.get('/api/issues/:id/pages/:index', asyncRoute(async (req, res) => streamArchiveEntry(res, await manager.getIssueArchivePage(req.params.id, req.params.index))));
-app.delete('/api/issues/:id/pages/:entryIndex', asyncRoute(async (req, res) => res.json(await manager.deleteIssueArchivePage(req.params.id, req.params.entryIndex))));
-app.post('/api/issues/:id/pages/reorder', asyncRoute(async (req, res) => res.json(await manager.reorderIssueArchivePages(req.params.id, req.body?.entryOrder))));
+app.delete('/api/issues/:id/pages/:entryIndex', asyncRoute(async (req, res) => res.json(await manager.deleteIssueArchivePage(req.params.id, req.params.entryIndex, req.query.editSession))));
+app.post('/api/issues/:id/pages/reorder', asyncRoute(async (req, res) => res.json(await manager.reorderIssueArchivePages(req.params.id, req.body?.entryOrder, req.body?.editSession))));
 
 function addAttentionIssueFilter(conditions, params, rawIssue) {
     const issue = String(rawIssue || '').trim().slice(0, 80);
@@ -917,9 +946,14 @@ app.post('/api/issues/bulk/set-chapters', asyncRoute(async (req, res) => {
 
 app.post('/api/issues/:id/ignore', (req, res) => {
     try {
+        const issue = db.prepare("SELECT id, path, target_series, kind FROM file_issues WHERE id=? AND status='pending'").get(Number(req.params.id));
         const result = db.prepare("UPDATE file_issues SET status='ignored', updated_at=? WHERE id=? AND status='pending'")
             .run(new Date().toISOString(), Number(req.params.id));
         if (!result.changes) return sendError(res, new Error('Pending issue not found.'), 404);
+        activityHistory.record({ category: 'attention', action: 'dismissed_record', origin: 'manual',
+            series: issue?.target_series || '', filePath: issue?.path || '',
+            summary: `Dismissed Attention record #${req.params.id} (${issue?.kind ? issue.kind.replace(/_/g, ' ') : 'review item'}). The chapter file was not changed.`,
+            details: { attentionId: Number(req.params.id), issueType: issue?.kind || '' } });
         manager.log(`Ignored review item #${req.params.id} at the user's request.`, 'WARN');
         res.json({ success: true });
     } catch (error) { sendError(res, error); }
@@ -1039,8 +1073,13 @@ app.post('/api/issues/bulk', asyncRoute(async (req, res) => {
                 const result = await recheckIssueRecord(id);
                 completed.push({ id, ...result });
             } else if (action === 'dismiss') {
+                const issueDetail = db.prepare("SELECT path, target_series, kind FROM file_issues WHERE id=? AND status='pending'").get(id);
                 const update = db.prepare("UPDATE file_issues SET status='ignored', updated_at=? WHERE id=? AND status='pending'").run(new Date().toISOString(), id);
                 if (!update.changes) throw new Error('Record is no longer pending.');
+                activityHistory.record({ category: 'attention', action: 'dismissed_record', origin: 'manual',
+                    series: issueDetail?.target_series || '', filePath: issueDetail?.path || '',
+                    summary: `Dismissed Attention record #${id} (${issueDetail?.kind ? issueDetail.kind.replace(/_/g, ' ') : 'review item'}). The chapter file was not changed.`,
+                    details: { attentionId: id, issueType: issueDetail?.kind || '' } });
                 manager.log(`Dismissed Attention item #${id} in a bulk action.`, 'WARN');
                 completed.push({ id, success: true, message: 'Record dismissed; file unchanged.' });
             } else {
@@ -1078,8 +1117,8 @@ app.get('/api/recovery', (req, res) => {
 });
 app.get('/api/recovery/:id/pages', asyncRoute(async (req, res) => res.json(await manager.getRecoveryArchivePages(req.params.id))));
 app.get('/api/recovery/:id/pages/:index', asyncRoute(async (req, res) => streamArchiveEntry(res, await manager.getRecoveryArchivePage(req.params.id, req.params.index))));
-app.delete('/api/recovery/:id/pages/:entryIndex', asyncRoute(async (req, res) => res.json(await manager.deleteRecoveryArchivePage(req.params.id, req.params.entryIndex))));
-app.post('/api/recovery/:id/pages/reorder', asyncRoute(async (req, res) => res.json(await manager.reorderRecoveryArchivePages(req.params.id, req.body?.entryOrder))));
+app.delete('/api/recovery/:id/pages/:entryIndex', (req, res) => sendError(res, new Error('Recovery archives are read-only. Restore the CBZ before editing.'), 403));
+app.post('/api/recovery/:id/pages/reorder', (req, res) => sendError(res, new Error('Recovery archives are read-only. Restore the CBZ before editing.'), 403));
 app.post('/api/recovery/:id/restore', asyncRoute(async (req, res) => res.json(await manager.restoreRecoveryItem(req.params.id))));
 app.delete('/api/recovery/:id', asyncRoute(async (req, res) => res.json(await manager.deleteRecoveryItem(req.params.id))));
 app.post('/api/recovery/bulk', asyncRoute(async (req, res) => {
@@ -1106,6 +1145,11 @@ app.get('/api/qc/filters', (req, res) => {
 app.get('/api/qc/status', (req, res) => {
     try { res.json(manager.getLatestQcScanStatus()); }
     catch (error) { sendError(res, error); }
+});
+
+app.post('/api/qc/cache/reset', (req, res) => {
+    try { res.json(manager.resetQcFileCache()); }
+    catch (error) { sendError(res, error, 409); }
 });
 
 app.get('/api/qc/scan', (req, res) => {
@@ -1185,10 +1229,10 @@ app.get('/api/library/archive/page', asyncRoute(async (req, res) => {
     await streamArchiveEntry(res, await manager.getLibraryArchivePage(req.query.path, req.query.index));
 }));
 app.delete('/api/library/archive/page', asyncRoute(async (req, res) => {
-    res.json(await manager.deleteLibraryArchivePage(req.query.path, req.query.entryIndex));
+    res.json(await manager.deleteLibraryArchivePage(req.query.path, req.query.entryIndex, req.query.editSession));
 }));
 app.post('/api/library/archive/reorder', asyncRoute(async (req, res) => {
-    res.json(await manager.reorderLibraryArchivePages(req.body?.path, req.body?.entryOrder));
+    res.json(await manager.reorderLibraryArchivePages(req.body?.path, req.body?.entryOrder, req.body?.editSession));
 }));
 
 app.get('/api/covers/series', asyncRoute(async (req, res) => res.json(await manager.listCoverSeries())));
@@ -1254,6 +1298,13 @@ app.post('/api/covers/kavita/source', asyncRoute(async (req, res) => {
     );
     res.json(result);
 }));
+app.get('/api/covers/kavita/auto-defaults', (req, res) => {
+    res.json({ design: manager.getKavitaAutoCoverDefaults() });
+});
+app.post('/api/covers/kavita/auto-defaults', (req, res) => {
+    try { res.json(manager.saveKavitaAutoCoverDefaults(req.body?.design)); }
+    catch (error) { sendError(res, error, 400); }
+});
 app.post('/api/covers/kavita/auto-cover', asyncRoute(async (req, res) => {
     const result = await manager.setKavitaAutoCover(
         req.body?.series,
@@ -1384,7 +1435,7 @@ app.post('/api/run', asyncRoute(async (req, res) => {
         lastPipelineMessage: 'Manual pipeline run is running.'
     });
     res.status(202).json({ success: true, message: 'Pipeline started. Track progress in the Overview status and System Logs.' });
-    manager.runPipeline().then(result => {
+    manager.runPipeline({ origin: 'manual' }).then(result => {
         const finishedAt = new Date().toISOString();
         const success = result?.success !== false;
         const message = success ? `Completed in ${Number(result?.elapsedSeconds || 0)} second(s).` : `Stopped without completing: ${result?.reason || 'pipeline returned an unsuccessful result'}.`;

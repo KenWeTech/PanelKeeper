@@ -5,8 +5,10 @@ const path = require('path');
 const crypto = require('crypto');
 const db = require('./database');
 const qcDb = require('./qc-database');
+const activityHistory = require('./utils/activity-history');
+const { fullQcHistory, automaticQcHistory } = require('./utils/qc-history-utils');
 const zip = require('./utils/zip-utils');
-const { parseChapter, extractChapterInfo, extractDownloaderCopyNumber, rankDownloaderCopies, parseChapterLabel, portableBasename, normalizeIgnoredTerms, mergeIgnoredTerms, hasIgnoredChapterTerms } = require('./utils/chapter-utils');
+const { parseChapter, extractChapterInfo, extractDownloaderCopyNumber, rankDownloaderCopies, parseChapterLabel, portableBasename, normalizeIgnoredTerms, mergeIgnoredTerms, hasIgnoredChapterTerms, hasSeasonTitleShorthand } = require('./utils/chapter-utils');
 const { isLibrarySeriesFolderName } = require('./utils/text-utils');
 const chapterCoverGenerator = require('./chapter-cover-generator');
 const libraryMergeUtils = require('./utils/library-merge-utils');
@@ -30,7 +32,15 @@ const DEFAULT_LOG_RETENTION = 5000;
 const DEFAULT_LOG_FILE_MAX_BYTES = 2 * 1024 * 1024;
 let logInsertCount = 0;
 let pipelinePromise = null;
+let pipelineOrigin = 'automatic';
 let pipelineGeneration = 0;
+
+let currentPipelineConflictsQueued = 0;
+let currentPipelineExistingConflicts = 0;
+const existingConflictsSeenThisPipeline = new Set();
+let pipelineConflictsAwaitingQcSummary = 0;
+let pipelineExistingConflictsAwaitingQcSummary = 0;
+let automaticQcConflictsQueued = 0;
 
 const pipelineQcCandidates = new Set();
 
@@ -56,6 +66,113 @@ let activeLibraryCatalogJobId = null;
 let libraryCatalogWorkerRunning = false;
 let activeLibraryCatalogSeries = '';
 const touchedLibrarySeries = new Set();
+const { AsyncLocalStorage } = require('node:async_hooks');
+const incomingChapterContext = new AsyncLocalStorage();
+
+const pendingKavitaSeriesScans = new Map();
+const KAVITA_RESCAN_QUIET_MS = 90000;
+const KAVITA_RESCAN_GROUPS = Object.freeze({
+    imports: new Set(['imported']),
+    edits: new Set([
+        'series_renamed', 'series_merged', 'chapter_renamed', 'special_relocated',
+        'qc_chapter_renamed', 'comicinfo_edited', 'comicinfo_update',
+        'comicinfo_remove', 'comicinfo_replace', 'comicinfo_upgrade',
+        'jxl_converted', 'page_removed', 'pages_reordered', 'restored',
+        'moved_to_recovery', 'attention_file_removed',
+        'conflict_losing_copy_archived', 'conflict_winner_installed',
+        'identical_download_archived', 'incomplete_download_archived'
+    ]),
+    covers: new Set(['chapter_cover_generated', 'chapter_cover_applied',
+        'chapter_cover_removed', 'cover_replaced', 'cover_downloaded'])
+});
+function isKavitaRescanActionEnabled(action) {
+    if (getSetting('kavitaRescanOnChanges', 'false') !== 'true') return false;
+    return Object.entries(KAVITA_RESCAN_GROUPS).some(([group, actions]) =>
+        actions.has(action) && getSetting(`kavitaRescan${group[0].toUpperCase()}${group.slice(1)}`,
+            'true') === 'true');
+}
+function recordHistory(event) {
+    const saved = activityHistory.record(event);
+    try {
+
+        const duringImport = incomingChapterContext.getStore()?.isIncomingImport;
+        const importRelatedChange = duringImport && ['cover', 'metadata', 'image', 'edit', 'rename'].includes(event?.category);
+        const effectiveAction = importRelatedChange ? 'imported' : event?.action;
+        if (event && isKavitaRescanActionEnabled(effectiveAction)) {
+            const { destRoot } = getRoots();
+            const file = event.filePath ? path.resolve(event.filePath) : '';
+
+            const libraryChanged = event.action === 'series_renamed' || event.action === 'series_merged'
+                || Boolean(destRoot && file && isWithin(destRoot, file)
+                    && !isWithin(path.join(destRoot, '.panelkeeper-recovery'), file));
+            if (libraryChanged && event.series) queueKavitaSeriesRescan(event.series, effectiveAction);
+        }
+    } catch (error) { log(`[KAVITA] Could not queue rescan: ${error.message}`, 'WARN'); }
+    return saved;
+}
+function queueKavitaSeriesRescan(series, action = '') {
+    const name = String(series || '').trim();
+    const key = name.toLocaleLowerCase();
+    if (!name || pendingKavitaSeriesScans.size >= 250 && !pendingKavitaSeriesScans.has(key)) return;
+    const prior = pendingKavitaSeriesScans.get(key);
+    if (prior?.timer) clearTimeout(prior.timer);
+    const entry = prior || { name, timer: null, changedAt: Date.now(), actions: new Set() };
+    if (action) entry.actions.add(action);
+    entry.name = name;
+    entry.changedAt = Date.now();
+    entry.timer = setTimeout(() => runKavitaSeriesRescan(key).catch(error =>
+        log(`[KAVITA] Series rescan for ${name} was not requested: ${error.message}`, 'WARN')), KAVITA_RESCAN_QUIET_MS);
+    entry.timer.unref?.();
+    pendingKavitaSeriesScans.set(key, entry);
+}
+async function runKavitaSeriesRescan(key) {
+    const item = pendingKavitaSeriesScans.get(key);
+    if (!item) return;
+    const enabledActions = [...item.actions].filter(isKavitaRescanActionEnabled);
+    if (!enabledActions.length) {
+        pendingKavitaSeriesScans.delete(key); return;
+    }
+    if (pipelinePromise || activeQcMutations || activeCoverMutations ||
+        coverWorkerRunning || chapterCoverWorkerRunning || kavitaAutoCoverBulkWorkerRunning) {
+        queueKavitaSeriesRescan(item.name);
+        return;
+    }
+    pendingKavitaSeriesScans.delete(key);
+    const config = getKavitaConnectionConfig();
+    if (!config.baseUrl || !config.apiKey) return;
+    const known = getSeriesKavitaCoverSource(item.name);
+    let matched = Number(known?.kavitaSeriesId) || 0;
+    if (!matched) {
+        const match = await findKavitaSeriesMatch(item.name);
+        if (!match.match || match.ambiguous) {
+            log(`[KAVITA] No unique existing Kavita series matched "${item.name}"; series rescan skipped.`, 'WARN');
+            return;
+        }
+        matched = match.match.id;
+    }
+    const actual = await kavitaApiRequest(`/api/Series/${encodeURIComponent(matched)}`);
+    const libraryId = Number(actual?.libraryId || 0);
+    if (!Number.isSafeInteger(libraryId) || libraryId <= 0) throw new Error('The matched Kavita series has no valid library ID.');
+
+    if (!enabledActions.some(isKavitaRescanActionEnabled)) return;
+    const url = new URL(`${config.baseUrl}/api/Series/scan`);
+    const response = await fetch(url, {
+        method: 'POST', redirect: 'error',
+        headers: { 'x-api-key': config.apiKey, accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({ seriesId: matched, libraryId, forceUpdate: true }),
+        signal: AbortSignal.timeout(25000)
+    });
+    if (!response.ok) throw new Error(`Kavita returned HTTP ${response.status}.`);
+    const categories = [...new Set(enabledActions.filter(isKavitaRescanActionEnabled).map(action =>
+        Object.entries(KAVITA_RESCAN_GROUPS).find(([, actions]) => actions.has(action))?.[0]
+    ).filter(Boolean))];
+    const causes = categories.map(category => ({ imports: 'chapter imports', edits: 'chapter edits', covers: 'cover changes' }[category]));
+    const because = causes.length ? causes.join(', ') : 'library changes';
+    log(`[KAVITA] Requested rescan for "${item.name}" after ${because}.`);
+    activityHistory.record({ category: 'integration', action: 'kavita_scan_requested', origin: 'automatic', series: item.name,
+        summary: `Requested a Kavita series rescan for ${item.name} after ${because}.`,
+        details: { triggers: categories, events: enabledActions } });
+}
 
 function nowLocal() {
     const now = new Date();
@@ -585,7 +702,11 @@ async function applyChapterCoverDesignToFile(archivePath, series, designOverride
             archive_size=excluded.archive_size, archive_mtime=excluded.archive_mtime, applied_at=excluded.applied_at`)
         .run(resolvedArchive, series, coverPath, sourceHash, designHash, chapter.key, after.size, Math.floor(after.mtimeMs), now);
     db.prepare('DELETE FROM cover_insertions WHERE archive_path=?').run(resolvedArchive);
-    if (result.changed) log(`[CHAPTER COVER GENERATED] ${path.basename(resolvedArchive)} · ${series} · ${chapter.label}`);
+    if (result.changed) {
+        log(`[CHAPTER COVER GENERATED] ${path.basename(resolvedArchive)} · ${series} · ${chapter.label}`);
+        recordHistory({ category: 'cover', action: 'chapter_cover_generated', origin: 'system', series,
+            filePath: resolvedArchive, summary: `Generated chapter cover for ${path.basename(resolvedArchive)}.` });
+    }
     return { ...result, coverPath, chapterLabel: chapter.label };
 }
 
@@ -886,6 +1007,9 @@ async function downloadKavitaMainCover(series, kavitaSeriesId = null, kavitaSeri
     const replacedLegacyPaths = await finalizeKavitaCoverReplacement(seriesPath, target.value, coverPath);
     rememberMatch();
     log(`[KAVITA COVER DOWNLOAD] ${existingCoverAvailable ? 'Replaced' : 'Saved'} standalone main manga cover for ${target.value} from Kavita series ${resolvedId} (${imageHash.slice(0, 12)}). Auto Cover and chapter archives were not changed.`);
+    recordHistory({ category: 'cover', action: existingCoverAvailable ? 'cover_replaced' : 'cover_downloaded',
+        origin: 'manual', series: target.value, filePath: coverPath,
+        summary: `${existingCoverAvailable ? 'Replaced' : 'Downloaded'} the Kavita series cover as WebP.` });
     return {
         success: true,
         skippedExisting: false,
@@ -901,6 +1025,45 @@ async function downloadKavitaMainCover(series, kavitaSeriesId = null, kavitaSeri
         coverHash: imageHash,
         message: `${existingCoverAvailable ? 'Replaced' : 'Downloaded'} Kavita's main manga cover as WebP in ${target.value}/${KAVITA_SERIES_COVER_FILENAME}. It is available for manual selection; no cover rule or chapter CBZ was changed.`
     };
+}
+
+function getKavitaAutoCoverDefaults() {
+    let raw = {};
+    try { raw = JSON.parse(getSetting('kavitaAutoCoverDesign', '{}')); } catch (_) {}
+    return chapterCoverGenerator.normalizeKavitaAutoCoverDesign(raw);
+}
+
+function saveKavitaAutoCoverDefaults(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Enter a valid Auto Cover design.');
+    const rawPosition = input.position;
+    if (rawPosition != null && !chapterCoverGenerator.POSITIONS.has(String(rawPosition))) {
+        throw new Error('Choose one of the available text positions.');
+    }
+    for (const [key, min, max] of [['fontSize', 2.5, 14], ['outlineWidth', 0, 10], ['panelOpacity', 0, .95]]) {
+        if (input[key] != null && (typeof input[key] !== 'number' || !Number.isFinite(input[key]) || input[key] < min || input[key] > max)) {
+            throw new Error(`Auto Cover ${key} is outside the allowed range.`);
+        }
+    }
+    if (input.template != null && (typeof input.template !== 'string' || input.template.length > 120)) throw new Error('Invalid Auto Cover text template.');
+    for (const key of ['textColor', 'outlineColor', 'panelColor']) {
+        if (input[key] != null && !/^#[0-9a-f]{6}$/i.test(String(input[key]))) throw new Error('Choose valid Auto Cover colors.');
+    }
+    if (input.panelEnabled != null && typeof input.panelEnabled !== 'boolean') throw new Error('Invalid Auto Cover panel option.');
+    const parsed = chapterCoverGenerator.normalizeKavitaAutoCoverDesign(input);
+    const value = JSON.stringify({ template: parsed.template, position: parsed.position, fontSize: parsed.fontSize,
+        textColor: parsed.textColor, outlineColor: parsed.outlineColor, outlineWidth: parsed.outlineWidth,
+        panelEnabled: parsed.panelEnabled, panelColor: parsed.panelColor, panelOpacity: parsed.panelOpacity });
+    const previous = getKavitaAutoCoverDefaults();
+    const changed = ['template', 'position', 'fontSize', 'textColor', 'outlineColor', 'outlineWidth',
+        'panelEnabled', 'panelColor', 'panelOpacity'].some(key => parsed[key] !== previous[key]);
+    if (changed) db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run('kavitaAutoCoverDesign', value);
+    if (changed) {
+        log('[KAVITA AUTO COVER] Updated the saved generated-cover defaults. Existing manga designs were not changed.');
+        recordHistory({ category: 'settings', action: 'auto_cover_defaults_updated', origin: 'manual',
+            summary: 'Updated Kavita Auto Cover generation defaults. Existing manga designs were left unchanged.' });
+    }
+    return { success: true, design: parsed, message: 'Auto Cover defaults saved. Manga with an existing enabled chapter-cover design retain that design unless you apply the defaults to them.' };
 }
 
 async function setKavitaAutoCover(series, enabled, forceRefresh = false, selectedKavitaSeriesId = null, selectedKavitaSeriesName = '') {
@@ -956,12 +1119,14 @@ async function setKavitaAutoCover(series, enabled, forceRefresh = false, selecte
         throw new Error('Kavita main cover setup did not produce a usable manga cover image.');
     }
 
-    const existingDesign = getChapterCoverDesign(target.value) || {};
-    const autoDesign = chapterCoverGenerator.normalizeKavitaAutoCoverDesign(existingDesign);
+    const existingDesign = getChapterCoverDesign(target.value);
+    const autoDesign = existingDesign?.enabled
+        ? chapterCoverGenerator.normalizeDesign(existingDesign)
+        : getKavitaAutoCoverDefaults();
     const saved = saveChapterCoverDesign(target.value, true, kavitaCoverPath, autoDesign);
     db.prepare('UPDATE series_kavita_cover_sources SET auto_cover_enabled=1, updated_at=? WHERE lower(target_series)=lower(?)')
         .run(new Date().toISOString(), target.value);
-    log(`[KAVITA AUTO COVER] ${forceRefresh ? 'Refreshed' : 'Enabled'} for ${target.value}: ${path.basename(kavitaCoverPath)}, ${autoDesign.fontSize}% text, bottom-center; ${saved.job?.total || 0} existing chapter(s) queued.`);
+    log(`[KAVITA AUTO COVER] ${forceRefresh ? 'Refreshed' : 'Enabled'} for ${target.value}: ${path.basename(kavitaCoverPath)}, ${autoDesign.fontSize}% text, ${autoDesign.position}; ${saved.job?.total || 0} existing chapter(s) queued.`);
     return {
         success: true,
         enabled: true,
@@ -972,7 +1137,7 @@ async function setKavitaAutoCover(series, enabled, forceRefresh = false, selecte
         coverFileName: path.basename(kavitaCoverPath),
         design: saved.design,
         job: saved.job,
-        message: `${forceRefresh ? 'Kavita cover refreshed' : 'Kavita Auto Cover enabled'} for ${target.value}. The Kavita manga cover is selected in the generator with ${autoDesign.fontSize}% text at bottom center. ${Number(saved.job?.total || 0).toLocaleString()} existing chapter(s) queued; future chapters will use the saved rule.`
+        message: `${forceRefresh ? 'Kavita cover refreshed' : 'Kavita Auto Cover enabled'} for ${target.value}. The generator uses ${autoDesign.fontSize}% text at ${autoDesign.position.replace(/-/g, ' ')}. ${Number(saved.job?.total || 0).toLocaleString()} existing chapter(s) queued; future chapters will use the saved rule.`
     };
 }
 
@@ -1091,7 +1256,11 @@ async function applyCoverRuleToFile(archivePath, series) {
         const result = await zip.removeManagedFirstImageInPlace(resolvedArchive);
         db.prepare('DELETE FROM cover_insertions WHERE archive_path=?').run(resolvedArchive);
         db.prepare('DELETE FROM chapter_cover_insertions WHERE archive_path=?').run(resolvedArchive);
-        if (result.changed) log(`[COVER REMOVED] ${path.basename(resolvedArchive)} · ${series}`);
+        if (result.changed) {
+            log(`[COVER REMOVED] ${path.basename(resolvedArchive)} · ${series}`);
+            recordHistory({ category: 'cover', action: 'chapter_cover_removed', origin: 'system', series,
+                filePath: resolvedArchive, summary: `Removed managed cover from ${path.basename(resolvedArchive)}.` });
+        }
         return { ...result, skipped: !result.changed };
     }
     const seriesPath = path.resolve(destRoot, series);
@@ -1107,7 +1276,12 @@ async function applyCoverRuleToFile(archivePath, series) {
             .run(resolvedArchive, series, coverPath, result.hash, stat.size, Math.floor(stat.mtimeMs), new Date().toISOString());
     }
     db.prepare('DELETE FROM chapter_cover_insertions WHERE archive_path=?').run(resolvedArchive);
-    if (result.changed) log(`[COVER APPLIED] ${path.basename(resolvedArchive)} · ${series} · ${path.basename(coverPath)}`);
+    if (result.changed) {
+        log(`[COVER APPLIED] ${path.basename(resolvedArchive)} · ${series} · ${path.basename(coverPath)}`);
+        recordHistory({ category: 'cover', action: 'chapter_cover_applied', origin: 'system', series,
+            filePath: resolvedArchive, relatedPath: coverPath,
+            summary: `Applied selected cover to ${path.basename(resolvedArchive)}.` });
+    }
     return { ...result, coverPath };
 }
 
@@ -1185,9 +1359,7 @@ function saveChapterCoverDesign(series, enabled, coverPath, inputDesign) {
     const now = new Date().toISOString();
     const kavitaAutoSource = db.prepare('SELECT auto_cover_enabled FROM series_kavita_cover_sources WHERE lower(target_series)=lower(?)').get(target.value);
     if (kavitaAutoSource?.auto_cover_enabled) {
-        const stillKavitaAuto = enabled && isKavitaSeriesCoverName(resolvedSource)
-            && design.position === 'bottom-center' && design.fontSize >= 10
-            && design.panelEnabled && design.panelOpacity >= 0.30 && design.panelOpacity <= 0.40;
+        const stillKavitaAuto = enabled && isKavitaSeriesCoverName(resolvedSource);
         if (!stillKavitaAuto) {
             db.prepare('UPDATE series_kavita_cover_sources SET auto_cover_enabled=0, updated_at=? WHERE lower(target_series)=lower(?)')
                 .run(now, target.value);
@@ -1440,7 +1612,9 @@ async function saveComicInfoArchive(filePath, xml) {
     const result = await zip.writeComicInfoInPlace(resolved, cleanXml);
     const stats = await fs.stat(resolved);
     db.prepare('DELETE FROM processed_files WHERE path=?').run(path.resolve(resolved));
-    log(`[COMICINFO EDIT] Updated ${path.basename(resolved)}${snapshot ? `; original saved to Recovery #${snapshot.id}` : ''}.`);
+    log(`[COMICINFO EDIT] Updated ${path.basename(resolved)}${snapshot ? `; pre-edit copy saved to Recovery #${snapshot.id}` : ''}.`);
+    recordHistory({ category: 'metadata', action: 'comicinfo_edited', origin: 'manual', series,
+        filePath: resolved, recoveryId: snapshot?.id, summary: `Edited ComicInfo.xml in ${path.basename(resolved)}.` });
     return { success: true, changed: true, recoveryId: snapshot?.id || null, message: 'ComicInfo.xml saved. The original CBZ was copied to Recovery before editing.', result };
 }
 
@@ -1476,6 +1650,8 @@ async function applyComicInfoPolicyToSeries(series, policyInput = '') {
             if (policy === 'remove') await zip.removeComicInfoInPlace(item.path);
             else await zip.writeComicInfoInPlace(item.path, nextXml);
             db.prepare('DELETE FROM processed_files WHERE path=?').run(path.resolve(item.path));
+            recordHistory({ category: 'metadata', action: `comicinfo_${policy}`, origin: 'manual', series: valid.value,
+                filePath: item.path, summary: `Applied ComicInfo ${policy} policy to ${path.basename(item.path)}.` });
             changed++;
         } catch (error) {
             errors++;
@@ -1520,7 +1696,7 @@ async function applyComicInfoPolicyToReviewFile(filePath, seriesOverride = '') {
         updateProcessedFile(resolved, stats);
     }
     if (result.changed) {
-        log(`[COMICINFO ${policy.toUpperCase()} RECHECK] Applied the saved policy to ${path.basename(resolved)}${result.recoveryId ? `; original saved to Recovery #${result.recoveryId}` : ''}.`);
+        log(`[COMICINFO ${policy.toUpperCase()} RECHECK] Applied the saved policy to ${path.basename(resolved)}${result.recoveryId ? `; pre-edit copy saved to Recovery #${result.recoveryId}` : ''}.`);
     }
     return {
         ...result,
@@ -1877,9 +2053,9 @@ function getKavitaAutoCoverBulkJob(id) {
 }
 
 function startKavitaAutoCoverBulkJob(seriesNames, action) {
-    const acceptedActions = new Set(['enable', 'refresh', 'disable']);
+    const acceptedActions = new Set(['enable', 'refresh', 'disable', 'apply_defaults']);
     const operation = String(action || '').toLowerCase();
-    if (!acceptedActions.has(operation)) throw new Error('Choose Enable Auto Cover, Refresh Auto Cover, or Disable Auto Cover.');
+    if (!acceptedActions.has(operation)) throw new Error('Choose Enable, Refresh, Disable, or Apply Auto Cover Defaults.');
     const names = [...new Set((Array.isArray(seriesNames) ? seriesNames : []).map(value => validateSeriesName(value)).filter(value => value.valid).map(value => value.value))];
     if (!names.length) throw new Error('Select at least one manga.');
     if (names.length > 500) throw new Error('Bulk cover actions are limited to 500 manga per batch.');
@@ -1893,9 +2069,9 @@ function startKavitaAutoCoverBulkJob(seriesNames, action) {
     const id = `${Date.now()}-${crypto.randomBytes(5).toString('hex')}`;
     const now = new Date().toISOString();
     db.prepare(`INSERT INTO kavita_auto_cover_bulk_jobs
-        (id, action, series_json, results_json, status, total, done, succeeded, skipped, errors, cancel_requested, created_at, updated_at)
-        VALUES (?, ?, ?, '[]', 'queued', ?, 0, 0, 0, 0, 0, ?, ?)`)
-        .run(id, operation, JSON.stringify(names), names.length, now, now);
+        (id, action, series_json, results_json, design_json, status, total, done, succeeded, skipped, errors, cancel_requested, created_at, updated_at)
+        VALUES (?, ?, ?, '[]', ?, 'queued', ?, 0, 0, 0, 0, 0, ?, ?)`)
+        .run(id, operation, JSON.stringify(names), operation === 'apply_defaults' ? JSON.stringify(getKavitaAutoCoverDefaults()) : '{}', names.length, now, now);
     setImmediate(processKavitaAutoCoverBulkJobs);
     log(`[KAVITA AUTO COVER BULK] Queued ${operation} for ${names.length} manga.`);
     return getKavitaAutoCoverBulkJob(id);
@@ -1928,6 +2104,22 @@ async function processKavitaAutoCoverBulkJobs() {
                             autoCoverEnabled: true
                         });
                         outcome.message = result.message;
+                    } else if (job.action === 'apply_defaults') {
+                        if (!source?.autoCoverEnabled) {
+                            outcome.status = 'skipped';
+                            outcome.message = 'Auto Cover is not enabled for this manga.';
+                        } else {
+                            const seriesPath = path.resolve(getRoots().destRoot || '', series);
+                            const localCoverPath = getKavitaSeriesCoverPath(seriesPath);
+                            if (!await fs.pathExists(localCoverPath)) throw new Error('The local Kavita main cover is missing. Refresh the cover before applying defaults.');
+                            let batchDesign;
+                            try { batchDesign = JSON.parse(job.design_json || '{}'); } catch (_) { batchDesign = {}; }
+                            const saved = saveChapterCoverDesign(series, true, localCoverPath,
+                                chapterCoverGenerator.normalizeKavitaAutoCoverDesign(batchDesign));
+                            recordHistory({ category: 'cover', action: 'auto_cover_design_applied', origin: 'manual', series,
+                                summary: `Applied saved Kavita Auto Cover generation settings to ${series}.` });
+                            outcome.message = `Applied saved Auto Cover defaults; ${saved.job?.total || 0} chapter(s) scheduled for an update.`;
+                        }
                     } else if (job.action === 'refresh') {
                         if (!source?.autoCoverEnabled || !source?.kavitaSeriesId) {
                             outcome.status = 'skipped';
@@ -2149,7 +2341,7 @@ async function sendNotification(message, options = {}) {
             headers: {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json, text/plain, */*',
-                'User-Agent': 'PanelKeeper/1.11.7'
+                'User-Agent': 'PanelKeeper/1.11.24'
             },
             body: JSON.stringify(payload),
             signal: AbortSignal.timeout(12000),
@@ -2215,6 +2407,13 @@ function recordFileIssue(filePath, kind, reason, stats) {
             updated_at=excluded.updated_at, status='pending'
     `).run(resolved, kind, String(reason).slice(0, 2000), targetSeries, size, mtime, now, now);
     if (!wasPending) {
+
+        const cause = String(reason || '').trim().replace(/[.\s]+$/, '');
+        recordHistory({ category: 'attention', action: 'flagged_for_review',
+            origin: pipelinePromise ? pipelineOrigin : pipelineQcWorkerRunning ? 'automatic' : 'system',
+            series: targetSeries, filePath: resolved,
+            summary: `Flagged ${path.basename(resolved)} for Attention (${String(kind).replace(/_/g, ' ')}).${cause ? ` ${cause.slice(0, 350)}.` : ''}`,
+            details: { issueType: kind } });
         sendNotification(`PanelKeeper has a file that needs attention: ${path.basename(resolved)}${targetSeries ? ` (${targetSeries})` : ''}. Reason: ${String(reason).slice(0, 500)}`, { event: 'attention' }).catch(() => {});
     }
 }
@@ -2451,6 +2650,51 @@ function autoAttachExactTitlePaths(sourceSeries, mappingRows) {
     return attached;
 }
 
+function autoMapExactLibraryTitles(sourceSeries, destinationSeries) {
+    const titleGroups = new Map();
+    for (const source of sourceSeries) {
+        const key = String(source.name || '').trim().toLocaleLowerCase();
+        if (!key) continue;
+        if (!titleGroups.has(key)) titleGroups.set(key, []);
+        titleGroups.get(key).push(source);
+    }
+    const allMappings = db.prepare('SELECT * FROM series_mappings').all();
+    const existing = allMappings.filter(mapping => mapping.active);
+    autoAttachExactTitlePaths(sourceSeries, existing);
+
+    const existingTitles = new Set(allMappings.map(row => String(row.source_folder).trim().toLocaleLowerCase()));
+    const names = new Map();
+    for (const title of destinationSeries) {
+        const key = String(title).trim().toLocaleLowerCase();
+        if (!names.has(key)) names.set(key, []);
+        names.get(key).push(title);
+    }
+    for (const [key, sources] of titleGroups) {
+        if (existingTitles.has(key) || names.get(key)?.length !== 1 || !sources.length) continue;
+
+        const occupied = sources.some(source => db.prepare('SELECT 1 FROM series_mapping_sources WHERE source_path=?')
+            .get(path.resolve(source.path)));
+        if (occupied) continue;
+        const destName = names.get(key)[0];
+        try {
+            const now = new Date().toISOString();
+            const primary = sources[0];
+            const result = db.prepare(`INSERT INTO series_mappings
+                (source_folder, target_series, active, source_path, source_file_count, source_last_seen)
+                VALUES (?, ?, 1, ?, ?, ?)`).run(primary.name, destName, path.resolve(primary.path), primary.count, now);
+            const mapping = { id: Number(result.lastInsertRowid), active: 1, source_folder: primary.name,
+                source_path: path.resolve(primary.path), target_series: destName };
+            autoAttachExactTitlePaths(sources, [mapping]);
+            existingTitles.add(key);
+            log(`Auto-mapped exact folder title: "${primary.name}" -> "${destName}" (${sources.length} physical path(s)).`);
+            recordHistory({ category: 'pipeline', action: 'series_auto_mapped',
+                origin: pipelinePromise ? pipelineOrigin : 'manual', series: destName,
+                filePath: path.resolve(primary.path), relatedPath: path.join(getRoots().destRoot, destName),
+                summary: `Auto-mapped ${primary.name} to the existing library series ${destName} (${sources.length} source path(s)).` });
+        } catch (error) { log(`[MAPPING] Exact-title mapping for "${sources[0].name}" failed: ${error.message}`, 'WARN'); }
+    }
+}
+
 function clearQcIssueFlag(filePath, issueName) {
     const resolved = path.resolve(filePath);
     const row = qcDb.prepare('SELECT size, mtime, issues, reason FROM qc_cache WHERE path=?').get(resolved);
@@ -2507,14 +2751,43 @@ function savePendingConflict(sourcePath, destinationPath, targetSeriesName, chap
     if (existing) {
         db.prepare('UPDATE pending_conflicts SET source_size=?, destination_size=?, decision_reason=?, source_page_count=?, destination_page_count=?, updated_at=? WHERE id=?')
             .run(sourceSize, destinationSize, ...details, now, existing.id);
+        const fromPipeline = Boolean(pipelinePromise);
+        if (!fromPipeline || !existingConflictsSeenThisPipeline.has(existing.id)) {
+            if (fromPipeline) {
+                existingConflictsSeenThisPipeline.add(existing.id);
+                currentPipelineExistingConflicts++;
+            }
+            recordHistory({ category: 'conflict', action: 'existing_conflict_encountered',
+                origin: fromPipeline ? pipelineOrigin : pipelineQcWorkerRunning ? 'automatic' : 'system',
+                series: targetSeriesName, filePath: resolvedSource, relatedPath: resolvedDestination,
+                summary: `Chapter Conflict #${existing.id} is still pending for ${targetSeriesName} ${chapter.label}; incoming and library versions remain in review.`,
+                details: { conflictId: existing.id, chapterLabel: String(chapter.label || ''),
+                    reason: String(decisionReason || '').slice(0, 400), alreadyPending: true } });
+        }
         return existing.id;
     }
     const result = db.prepare(`INSERT INTO pending_conflicts
         (source_path, destination_path, target_series, chapter_key, chapter_label, source_size, destination_size, decision_reason, source_page_count, destination_page_count, created_at, updated_at, status)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`)
         .run(resolvedSource, resolvedDestination, targetSeriesName, chapter.key, chapter.label, sourceSize, destinationSize, ...details, now, now);
+    const conflictId = Number(result.lastInsertRowid);
+    const fromPipeline = Boolean(pipelinePromise);
+    const fromAutomaticQc = pipelineQcWorkerRunning && !fromPipeline;
+    if (fromPipeline) currentPipelineConflictsQueued++;
+    else if (fromAutomaticQc) automaticQcConflictsQueued++;
+    const { sourceRoot, destRoot } = getRoots();
+    const sourceRole = sourceRoot && isWithin(sourceRoot, resolvedSource) ? 'incoming download'
+        : destRoot && isWithin(destRoot, resolvedSource) ? 'library copy A' : 'chapter copy A';
+    const destinationRole = destRoot && isWithin(destRoot, resolvedDestination) ? 'library copy B' : 'chapter copy B';
+    recordHistory({ category: 'conflict', action: 'conflict_queued',
+        origin: fromPipeline ? pipelineOrigin : fromAutomaticQc ? 'automatic' : 'system',
+        series: targetSeriesName, filePath: resolvedSource, relatedPath: resolvedDestination,
+        summary: `Queued Chapter Conflict #${conflictId} for ${targetSeriesName} ${chapter.label}: ${sourceRole} (${path.basename(resolvedSource)}) versus ${destinationRole} (${path.basename(resolvedDestination)}).`,
+        details: { conflictId, chapterLabel: String(chapter.label || ''), sourceRole, destinationRole,
+            reason: String(decisionReason || '').slice(0, 300),
+            trigger: fromPipeline ? 'Incoming pipeline' : fromAutomaticQc ? 'Automatic QC' : 'Library review' } });
     sendNotification(`PanelKeeper has a chapter conflict: ${targetSeriesName} ${chapter.label}. Review the two versions in Chapter Conflicts.`, { event: 'conflicts' }).catch(() => {});
-    return Number(result.lastInsertRowid);
+    return conflictId;
 }
 
 async function buildChapterIndex(targetPath, targetSeriesName) {
@@ -2542,7 +2815,11 @@ async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPa
         if (await fs.pathExists(canonicalPath) && !samePath(canonicalPath, existingFile)) {
             return { resolved: false, reason: 'A second CBZ already occupies the canonical chapter filename. Automatic replacement was stopped to protect both library copies.' };
         }
-        const recovered = await createRecoveryForPath(existingFile, targetSeriesName);
+        const recovered = await createRecoveryForPath(existingFile, targetSeriesName, 'available', {
+            action: 'library_copy_archived_for_upgrade', origin: 'automatic',
+            reason: 'Previous library chapter archived before installing a verified incoming chapter upgrade.',
+            details: { comparison: comparison.relation, matchingPages: comparison.verifiedPages }
+        });
         try {
             await fs.move(sourceFile, canonicalPath, { overwrite: false });
         } catch (error) {
@@ -2561,10 +2838,24 @@ async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPa
 
     if (comparison.relation === 'library_superset' || comparison.relation === 'identical') {
         if (isWithin(destRoot, sourceFile)) {
-            await createRecoveryForPath(sourceFile, targetSeriesName);
+            await createRecoveryForPath(sourceFile, targetSeriesName, 'available', {
+                action: comparison.relation === 'identical' ? 'identical_download_archived' : 'incomplete_download_archived',
+                origin: 'automatic',
+                reason: comparison.relation === 'identical'
+                    ? 'Incoming duplicate archived: downloaded and library chapters have identical images in identical order.'
+                    : 'Incomplete download archived: the library chapter already contains all downloaded images in order.',
+                details: { comparison: comparison.relation, libraryChapter: path.basename(existingFile) }
+            });
         } else if (isWithin(sourceRoot, sourceFile)) {
 
-            await createRecoveryForPath(sourceFile, targetSeriesName);
+            await createRecoveryForPath(sourceFile, targetSeriesName, 'available', {
+                action: comparison.relation === 'identical' ? 'identical_download_archived' : 'incomplete_download_archived',
+                origin: 'automatic',
+                reason: comparison.relation === 'identical'
+                    ? 'Incoming duplicate archived: downloaded and library chapters have identical images in identical order.'
+                    : 'Incomplete download archived: the library chapter already contains all downloaded images in order.',
+                details: { comparison: comparison.relation, libraryChapter: path.basename(existingFile) }
+            });
         } else {
             return { resolved: false, reason: 'The duplicate source is outside the configured source and destination roots.' };
         }
@@ -2735,6 +3026,11 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
                     await applyCoverRuleToFile(upgradedPath, targetSeriesName).catch(error => log(`[COVER APPLY WARN] ${path.basename(upgradedPath)}: ${error.message}`, 'WARN'));
                     chapterLookup.set(chapter.key, upgradedPath);
                     trackPipelineQcCandidate(upgradedPath);
+                    if (autoResult.relation === 'source_superset') {
+                        recordHistory({ category: 'pipeline', action: 'imported', origin: pipelineOrigin,
+                            series: targetSeriesName, filePath: upgradedPath, relatedPath: sourceFile,
+                            summary: `Imported a verified chapter upgrade for ${targetSeriesName} ${chapter.label} from ${file}.` });
+                    }
                     continue;
                 }
                 const conflictId = savePendingConflict(sourceFile, collision, targetSeriesName, chapter, autoResult.reason, autoResult.comparison);
@@ -2767,6 +3063,9 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
             trackPipelineQcCandidate(canonicalPath);
             await applyCoverRuleToFile(canonicalPath, targetSeriesName).catch(error => log(`[COVER APPLY WARN] ${path.basename(canonicalPath)}: ${error.message}`, 'WARN'));
             log(`[MOVED] "${file}" -> "${canonicalName}"`);
+            recordHistory({ category: 'pipeline', action: 'imported', origin: pipelineOrigin, series: targetSeriesName,
+                filePath: canonicalPath, relatedPath: sourceFile,
+                summary: `Imported ${file} as ${canonicalName}.` });
         } catch (error) {
             recordFileIssue(sourceFile, 'move_failed', `Could not move file to "${canonicalPath}": ${error.message}`, sourceStats);
             log(`[MOVE ERROR] ${file}: ${error.message}. The download was left in place.`, 'ERROR');
@@ -2829,6 +3128,13 @@ async function moveAndRename() {
         log(`Source scan failed: ${error.message}`, 'ERROR');
         return { processed: false, reason: error.message };
     }
+
+    try {
+        const destinationSeries = (await fs.readdir(destRoot, { withFileTypes: true }))
+            .filter(entry => entry.isDirectory() && isLibrarySeriesFolderName(entry.name))
+            .map(entry => entry.name);
+        autoMapExactLibraryTitles(sourceSeries, destinationSeries);
+    } catch (error) { log(`[MAPPING] Could not check exact library titles: ${error.message}`, 'WARN'); }
     let mappings = db.prepare('SELECT * FROM series_mappings WHERE active=1').all();
 
     autoAttachExactTitlePaths(sourceSeries, mappings);
@@ -2868,7 +3174,8 @@ async function moveAndRename() {
             continue;
         }
         foldersMatched++;
-        await processFiles(resolvedSourcePath, mapping.target_series, destRoot);
+        await incomingChapterContext.run({ isIncomingImport: true }, () =>
+            processFiles(resolvedSourcePath, mapping.target_series, destRoot));
     }
     log(`Download scan complete: ${sourceSeries.length} series folder(s) found; ${foldersMatched} mapped.`);
     return { processed: true, folders: sourceSeries.length, matched: foldersMatched };
@@ -3872,6 +4179,9 @@ async function renameLibrarySeriesCaseOnly(oldName, newName) {
             catch (error) { log(`[MANGA CASE] Cover refresh queue failed: ${error.message}`, 'WARN'); }
         }
         log(`[MANGA CASE] Corrected library title capitalization: "${path.basename(previousRoot)}" → "${newValidation.value}".`);
+        recordHistory({ category: 'rename', action: 'series_renamed', origin: 'manual', series: newValidation.value,
+            filePath: desiredRoot, relatedPath: previousRoot,
+            summary: `Corrected series capitalization from ${path.basename(previousRoot)} to ${newValidation.value}.` });
         return { success: true, merged: false, caseOnly: true, oldName: path.basename(previousRoot), newName: newValidation.value,
             message: `Updated the manga folder capitalization to "${newValidation.value}" and synchronized its mapping, settings, inventory and QC records. Scan QC to identify chapter filenames that still use the old casing.` };
     } finally { endQcMutation(); }
@@ -4112,6 +4422,9 @@ async function renameLibrarySeries(oldName, newName) {
                 log(`[CHAPTER COVER RENAME] Manga rename succeeded but cover refresh could not be queued: ${error.message}`, 'WARN');
             }
         }
+        recordHistory({ category: 'rename', action: mergeResult ? 'series_merged' : 'series_renamed',
+            origin: 'manual', series: newValidation.value, filePath: newRoot, relatedPath: oldRoot,
+            summary: mergeResult ? `Merged manga ${oldValidation.value} into ${newValidation.value}.` : `Renamed manga ${oldValidation.value} to ${newValidation.value}.` });
         if (mergeResult) {
             log(`Merged manga folder "${oldValidation.value}" into "${newValidation.value}"; ${mergeResult.moved} file(s) moved, ${mergeResult.renamed} collision(s) retained with unique names, ${conflictsCreated} chapter conflict(s) queued.`);
         } else {
@@ -4206,7 +4519,10 @@ async function deleteLibraryChaptersToRecovery(series, rangeText) {
         }
         if (!matches.length) throw new Error(`No chapter files matched "${rangeText}". Nothing was moved.`);
         const moved = [];
-        for (const item of matches) moved.push(await createRecoveryForPath(item.path, validation.value));
+        for (const item of matches) moved.push(await createRecoveryForPath(item.path, validation.value, 'available', {
+            action: 'library_chapter_removed', origin: 'manual',
+            reason: 'Chapter removed from Manage Library by the user.'
+        }));
         await scanLibrarySeriesDirectory(validation.value);
         log(`Moved ${moved.length} selected chapter file(s) from ${validation.value} into Recovery (${rangeText}).`);
         return { success: true, count: moved.length, message: `${moved.length} chapter file(s) moved to Recovery. They can be restored from the Recovery tab.` };
@@ -4266,6 +4582,9 @@ async function renameLibraryChapter(series, filePath, chapterInput) {
         await applyCoverRuleToFile(target, validation.value).catch(error => log(`[COVER RENAME WARN] ${path.basename(target)}: ${error.message}`, 'WARN'));
         await scanLibrarySeriesDirectory(validation.value);
         log(`Renamed library chapter: ${path.basename(source)} -> ${path.basename(target)}.${metadataUpdated ? ' ComicInfo identity fields updated.' : ''}`);
+        if (source !== target) recordHistory({ category: 'rename', action: 'chapter_renamed', origin: 'manual',
+            series: validation.value, filePath: target, relatedPath: source,
+            summary: `Renamed ${path.basename(source)} to ${path.basename(target)}.` });
         return { success: true, metadataUpdated, message: `Renamed to ${path.basename(target)}.${metadataUpdated ? ' ComicInfo.xml was updated to match the new chapter identity.' : ''}` };
     } finally {
         endQcMutation();
@@ -4486,7 +4805,11 @@ async function processDirectoryDuplicateGroups(groups, { generationAtStart, allo
             beginQcMutation();
             try {
 
-                await createRecoveryForPath(loser.path, loser.series);
+                await createRecoveryForPath(loser.path, loser.series, 'available', {
+                    action: 'qc_duplicate_archived', origin: 'automatic',
+                    reason: 'Automatic QC archived a duplicate chapter copy; the selected library version was kept.',
+                    details: { chapterKey, keptChapter: path.basename((keepers[0] || loser).path) }
+                });
                 qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(path.resolve(loser.path));
                 db.prepare('DELETE FROM processed_files WHERE path=?').run(path.resolve(loser.path));
                 archived++;
@@ -4618,10 +4941,21 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
                         cacheValid = true;
                     } catch (_) { fileIssues = null; }
                 }
+                const hasShortSeasonTitle = hasSeasonTitleShorthand(file, series);
+                if (fileIssues && hasShortSeasonTitle && !fileIssues.includes('bad_name')) {
+                    fileIssues.push('bad_name');
+                    cacheNeedsUpdate = true;
+                    reason = [reason, 'The chapter title uses a short season marker; rename S1/S2 to Season 1/Season 2 to avoid Kavita volume confusion.'].filter(Boolean).join(' ');
+                }
                 if (!fileIssues) {
                     fileIssues = [];
                     const parsedChapter = parseQcChapterPath(filePath, series);
-                    if (!hasCorrectName(filePath, series)) fileIssues.push('bad_name');
+                    if (!hasCorrectName(filePath, series) || hasShortSeasonTitle) {
+                        fileIssues.push('bad_name');
+                        if (hasShortSeasonTitle) {
+                            reason = 'The chapter title uses a short season marker; rename S1/S2 to Season 1/Season 2 to avoid Kavita volume confusion.';
+                        }
+                    }
                     const ignoredTerms = getEffectiveIgnoredTerms(series);
                     let chapterFilenameStem = path.basename(filePath).replace(/\.(?:cbz|zip)$/i, '');
                     if (series) chapterFilenameStem = chapterFilenameStem.replace(new RegExp(String(series).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), ' ');
@@ -4768,6 +5102,37 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
     return { done, total: done, issueCount, cacheHits, repaired };
 }
 
+function recordFullQcRun(job, { root, useCache, forceRecheck = false, resumed, finishedAt, error = '' }) {
+
+    try {
+        const scan = getQcScanStatus(job.id) || { progress: job.progress, root, directoryErrors: 0 };
+        recordHistory(fullQcHistory({ job, scan: { ...scan, root }, useCache, forceRecheck, resumed, finishedAt, error }));
+    } catch (historyError) {
+        log(`Could not record QC scan in History: ${historyError.message}`, 'WARN');
+    }
+}
+
+function resetQcFileCache() {
+
+    if (pipelinePromise || pipelineQcWorkerRunning || pipelineQcWorkerRequested ||
+        (activeQcJob && activeQcJob.status === 'running') ||
+        qcDb.prepare("SELECT 1 FROM qc_scan_runs WHERE status='running' LIMIT 1").get()) {
+        throw new Error('Cannot reset QC cache during a pipeline or QC run. Finish the current job first.');
+    }
+
+    const invalidated = qcDb.transaction(() => {
+        const changed = qcDb.prepare('UPDATE qc_cache SET parser_version=0 WHERE parser_version<>0').run().changes;
+        qcDb.prepare(`INSERT INTO qc_scan_control (key, value) VALUES ('force_fresh_next_scan', '1')
+            ON CONFLICT(key) DO UPDATE SET value='1'`).run();
+        return changed;
+    })();
+    log(`[QC CACHE] Invalidated ${invalidated} cached inspection result(s); the next Full QC run will bypass the cache.`);
+    recordHistory({ category: 'qc', action: 'cache_reset', origin: 'manual',
+        summary: `Reset QC file cache: ${invalidated} cached result(s) marked for reinspection.`,
+        details: { invalidated, preservedDismissals: true } });
+    return { success: true, invalidated, message: `QC cache reset. The next Full QC scan will inspect every visited CBZ without cached results.` };
+}
+
 function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = true, resumeId = null } = {}) {
     autoFix = false;
     if (activeQcJob && activeQcJob.status === 'running') {
@@ -4778,6 +5143,8 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
     const root = path.resolve(destRoot);
     let run = resumeId ? qcDb.prepare("SELECT * FROM qc_scan_runs WHERE id=? AND status='running'").get(resumeId) : null;
     if (!run) run = qcDb.prepare("SELECT * FROM qc_scan_runs WHERE root=? AND status='running' ORDER BY started_at DESC LIMIT 1").get(root);
+    const resumed = Boolean(run);
+    const freshScanPending = qcDb.prepare("SELECT value FROM qc_scan_control WHERE key='force_fresh_next_scan'").get()?.value === '1';
 
     if (run) {
 
@@ -4788,13 +5155,15 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
     } else {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const now = new Date().toISOString();
-        qcDb.prepare(`INSERT INTO qc_scan_runs (id, root, reason, status, auto_fix, started_at, updated_at)
-            VALUES (?, ?, ?, 'running', ?, ?, ?)`)
-            .run(id, root, reason, autoFix ? 1 : 0, now, now);
+        qcDb.prepare(`INSERT INTO qc_scan_runs (id, root, reason, status, auto_fix, force_recheck, started_at, updated_at)
+            VALUES (?, ?, ?, 'running', ?, ?, ?, ?)`)
+            .run(id, root, reason, autoFix ? 1 : 0, freshScanPending ? 1 : 0, now, now);
         qcDb.prepare("INSERT INTO qc_scan_dirs (run_id, path, status) VALUES (?, ?, 'pending')").run(id, root);
         run = qcDb.prepare('SELECT * FROM qc_scan_runs WHERE id=?').get(id);
     }
 
+    const forceRecheck = Boolean(run.force_recheck);
+    const effectiveUseCache = Boolean(useCache) && !forceRecheck;
     const job = {
         id: run.id,
         reason: run.reason,
@@ -4807,20 +5176,32 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
     };
     activeQcJob = job;
     log(`${run.status === 'running' && run.done ? 'Resuming' : 'Starting'} background QC scan (${reason}${autoFix ? '; automatic safe repairs enabled' : ''}).`);
+    recordHistory({ category: 'qc', action: resumed ? 'full_scan_resumed' : 'full_scan_started',
+        status: 'started', origin: job.reason === 'scheduled full QC inspection' ? 'automatic' : 'manual',
+        summary: `${job.reason === 'scheduled full QC inspection' ? 'Scheduled' : 'Manual'} Full QC ${resumed ? 'resumed' : 'started'}.`,
+        details: { runId: job.id, workflow: 'Full QC', mode: 'Inspection only',
+            cache: forceRecheck ? 'Bypassed after reset' : (effectiveUseCache ? 'Enabled' : 'Disabled'),
+            startedAt: new Date().toISOString() } });
     setImmediate(async () => {
         try {
             job.progress = await scanLibraryHealth({
                 runId: job.id,
-                useCache,
+                useCache: effectiveUseCache,
                 autoFix,
                 batchSize: 20,
                 batchDelayMs: 15,
                 onProgress: progress => { job.progress = progress; }
             });
             job.status = 'completed';
-            qcDb.prepare("UPDATE qc_scan_runs SET status='completed', finished_at=?, updated_at=?, error=NULL WHERE id=?")
-                .run(new Date().toISOString(), new Date().toISOString(), job.id);
+            qcDb.transaction(() => {
+                qcDb.prepare("UPDATE qc_scan_runs SET status='completed', finished_at=?, updated_at=?, error=NULL WHERE id=?")
+                    .run(new Date().toISOString(), new Date().toISOString(), job.id);
+                if (forceRecheck) {
+                    qcDb.prepare("DELETE FROM qc_scan_control WHERE key='force_fresh_next_scan'").run();
+                }
+            })();
             qcDb.prepare("DELETE FROM qc_scan_dirs WHERE run_id=? AND status <> 'error'").run(job.id);
+            recordFullQcRun(job, { root, useCache: effectiveUseCache, forceRecheck, resumed, finishedAt: new Date().toISOString() });
             if (job.reason === 'scheduled full QC inspection') {
                 db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
                     .run('lastAutoQC', new Date().toISOString());
@@ -4830,6 +5211,7 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
             job.error = error.message;
             qcDb.prepare("UPDATE qc_scan_runs SET status='failed', error=?, updated_at=?, finished_at=? WHERE id=?")
                 .run(error.message, new Date().toISOString(), new Date().toISOString(), job.id);
+            recordFullQcRun(job, { root, useCache: effectiveUseCache, forceRecheck, resumed, finishedAt: new Date().toISOString(), error: error.message });
             log(`Background QC scan failed: ${error.stack || error.message}`, 'ERROR');
         } finally {
             job.finishedAt = new Date().toISOString();
@@ -5499,7 +5881,47 @@ function resolveArchiveEditorTarget(kind, id) {
     throw new Error('Unsupported archive editor target.');
 }
 
-async function deleteArchivePage(kind, id, entryIndex) {
+const recentPageEditSessions = new Map();
+function validPageEditSession(value) {
+    const token = String(value || '');
+    return /^[a-z0-9-]{20,96}$/i.test(token) ? token : '';
+}
+async function pageEditSnapshot(filePath, series, sessionToken) {
+    const token = validPageEditSession(sessionToken);
+    if (!token) return createRecoverySnapshotForPath(filePath, series);
+    const now = Date.now();
+    for (const [key, item] of recentPageEditSessions) {
+        if (now - item.touched > 30 * 60000) recentPageEditSessions.delete(key);
+    }
+    const key = `${pathKey(filePath)}|${token}`;
+    const previous = recentPageEditSessions.get(key);
+    const stat = await fs.stat(filePath);
+    if (previous && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs
+        && previous.ctimeMs === stat.ctimeMs && previous.ino === stat.ino
+        && await fs.pathExists(previous.backupPath)) {
+        previous.touched = now;
+        return { id: previous.id, backupPath: previous.backupPath, reused: true };
+    }
+    const snapshot = await createRecoverySnapshotForPath(filePath, series);
+    recentPageEditSessions.set(key, { id: snapshot.id, backupPath: snapshot.backupPath,
+        size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, touched: now });
+    return snapshot;
+}
+async function markEditedPageSession(filePath, sessionToken) {
+    const token = validPageEditSession(sessionToken);
+    if (!token) return;
+    const item = recentPageEditSessions.get(`${pathKey(filePath)}|${token}`);
+    if (item) {
+        const stat = await fs.stat(filePath);
+        item.size = stat.size;
+        item.mtimeMs = stat.mtimeMs;
+        item.ctimeMs = stat.ctimeMs;
+        item.ino = stat.ino;
+        item.touched = Date.now();
+    }
+}
+async function deleteArchivePage(kind, id, entryIndex, editSession = '') {
+    if (kind === 'recovery') throw new Error('Recovery archives are read-only. Restore the CBZ before editing pages.');
     const resolved = resolveArchiveEditorTarget(kind, id);
     const filePath = resolved.fullPath;
     if (activeJxlConversions.has(pathKey(filePath))) throw new Error('This CBZ is currently being converted. Try again after the conversion finishes.');
@@ -5514,17 +5936,22 @@ async function deleteArchivePage(kind, id, entryIndex) {
         const editablePageCount = currentPages.filter(entry => !zip.isManagedFirstImage(entry.name)).length;
         if (editablePageCount <= 1) throw new Error('The last chapter page cannot be deleted. A CBZ must retain at least one chapter image.');
         const snapshot = kind === 'library' || kind === 'issue'
-            ? await createRecoverySnapshotForPath(filePath, resolved.librarySeries || resolved.issue?.target_series || 'Unsorted')
+            ? await pageEditSnapshot(filePath, resolved.librarySeries || resolved.issue?.target_series || 'Unsorted', editSession)
             : null;
         const removed = await zip.deleteEntryInPlace(filePath, target.index);
         await updateEditedArchiveStats(filePath, resolved.issue || null, resolved.item || null, resolved.librarySeries || '');
+        await markEditedPageSession(filePath, editSession);
         const locationLabel = kind === 'recovery' ? 'Recovery copy' : kind === 'library' ? 'library chapter' : 'Attention file';
-        log(`[PAGE EDIT] Deleted page "${zip.displayImageName(removed.name)}" from ${path.basename(filePath)} (${locationLabel})${snapshot ? `; original saved to Recovery #${snapshot.id}` : ''}.`, 'WARN');
-        return { success: true, message: `Deleted page ${zip.displayImageName(removed.name)}.${snapshot ? ' The original chapter was saved in Recovery before editing.' : ''}`, pageCount: currentPages.length - 1, recoveryId: snapshot?.id || null };
+        log(`[PAGE EDIT] Deleted page "${zip.displayImageName(removed.name)}" from ${path.basename(filePath)} (${locationLabel})${snapshot ? `; pre-edit copy saved to Recovery #${snapshot.id}` : ''}.`, 'WARN');
+        recordHistory({ category: 'edit', action: 'page_removed', origin: 'manual', filePath,
+            series: resolved.librarySeries || resolved.issue?.target_series || resolved.item?.series || '', recoveryId: snapshot?.id,
+            summary: `Removed page ${zip.displayImageName(removed.name)} from ${path.basename(filePath)}.` });
+        return { success: true, message: `Deleted page ${zip.displayImageName(removed.name)}.${snapshot ? ` Pre-edit copy: Recovery #${snapshot.id}.` : ''}`, pageCount: currentPages.length - 1, recoveryId: snapshot?.id || null };
     } finally { endQcMutation(); }
 }
 
-async function reorderArchivePages(kind, id, orderedEntryIndices) {
+async function reorderArchivePages(kind, id, orderedEntryIndices, editSession = '') {
+    if (kind === 'recovery') throw new Error('Recovery archives are read-only. Restore the CBZ before reordering pages.');
     const resolved = resolveArchiveEditorTarget(kind, id);
     const filePath = resolved.fullPath;
     if (activeJxlConversions.has(pathKey(filePath))) throw new Error('This CBZ is currently being converted. Try again after the conversion finishes.');
@@ -5532,28 +5959,38 @@ async function reorderArchivePages(kind, id, orderedEntryIndices) {
     beginQcMutation();
     try {
         const snapshot = kind === 'library' || kind === 'issue'
-            ? await createRecoverySnapshotForPath(filePath, resolved.librarySeries || resolved.issue?.target_series || 'Unsorted')
+            ? await pageEditSnapshot(filePath, resolved.librarySeries || resolved.issue?.target_series || 'Unsorted', editSession)
             : null;
         const result = await zip.reorderImageEntriesInPlace(filePath, orderedEntryIndices);
-        if (result.changed) await updateEditedArchiveStats(filePath, resolved.issue || null, resolved.item || null, resolved.librarySeries || '');
-        else if (snapshot) {
+        if (result.changed) {
+            await updateEditedArchiveStats(filePath, resolved.issue || null, resolved.item || null, resolved.librarySeries || '');
+            await markEditedPageSession(filePath, editSession);
+        } else if (snapshot && !snapshot.reused) {
 
             let removedSnapshot = false;
             try { await fs.remove(snapshot.backupPath); removedSnapshot = true; } catch (_) {}
-            if (removedSnapshot) db.prepare('DELETE FROM recovery_items WHERE id=?').run(snapshot.id);
+            if (removedSnapshot) {
+                db.prepare("DELETE FROM activity_history WHERE recovery_id=? AND action='snapshot'").run(snapshot.id);
+                db.prepare('DELETE FROM recovery_items WHERE id=?').run(snapshot.id);
+            }
         }
         const locationLabel = kind === 'recovery' ? 'Recovery copy' : kind === 'library' ? 'library chapter' : 'Attention file';
-        if (result.changed) log(`[PAGE EDIT] Reordered ${result.pageCount} pages in ${path.basename(filePath)} (${locationLabel})${snapshot ? `; original saved to Recovery #${snapshot.id}` : ''}.`, 'WARN');
+        if (result.changed) {
+            log(`[PAGE EDIT] Reordered ${result.pageCount} pages in ${path.basename(filePath)} (${locationLabel})${snapshot ? `; pre-edit copy saved to Recovery #${snapshot.id}` : ''}.`, 'WARN');
+            recordHistory({ category: 'edit', action: 'pages_reordered', origin: 'manual', filePath,
+                series: resolved.librarySeries || resolved.issue?.target_series || resolved.item?.series || '', recoveryId: snapshot?.id,
+                summary: `Reordered ${result.pageCount} pages in ${path.basename(filePath)}.` });
+        }
         return { success: true, changed: result.changed, message: result.changed ? `Saved the new order for ${result.pageCount} pages.${snapshot ? ' The original chapter was saved in Recovery before editing.' : ''}` : 'Page order was already up to date.', recoveryId: result.changed ? (snapshot?.id || null) : null };
     } finally { endQcMutation(); }
 }
 
-async function deleteIssueArchivePage(issueId, entryIndex) { return deleteArchivePage('issue', issueId, entryIndex); }
-async function deleteRecoveryArchivePage(recoveryId, entryIndex) { return deleteArchivePage('recovery', recoveryId, entryIndex); }
-async function deleteLibraryArchivePage(filePath, entryIndex) { return deleteArchivePage('library', filePath, entryIndex); }
-async function reorderIssueArchivePages(issueId, orderedEntryIndices) { return reorderArchivePages('issue', issueId, orderedEntryIndices); }
-async function reorderRecoveryArchivePages(recoveryId, orderedEntryIndices) { return reorderArchivePages('recovery', recoveryId, orderedEntryIndices); }
-async function reorderLibraryArchivePages(filePath, orderedEntryIndices) { return reorderArchivePages('library', filePath, orderedEntryIndices); }
+async function deleteIssueArchivePage(issueId, entryIndex, editSession = '') { return deleteArchivePage('issue', issueId, entryIndex, editSession); }
+async function deleteRecoveryArchivePage(recoveryId, entryIndex, editSession = '') { return deleteArchivePage('recovery', recoveryId, entryIndex, editSession); }
+async function deleteLibraryArchivePage(filePath, entryIndex, editSession = '') { return deleteArchivePage('library', filePath, entryIndex, editSession); }
+async function reorderIssueArchivePages(issueId, orderedEntryIndices, editSession = '') { return reorderArchivePages('issue', issueId, orderedEntryIndices, editSession); }
+async function reorderRecoveryArchivePages(recoveryId, orderedEntryIndices, editSession = '') { return reorderArchivePages('recovery', recoveryId, orderedEntryIndices, editSession); }
+async function reorderLibraryArchivePages(filePath, orderedEntryIndices, editSession = '') { return reorderArchivePages('library', filePath, orderedEntryIndices, editSession); }
 
 function clearStaleSpecialQcCacheFlags() {
     const { destRoot } = getRoots();
@@ -5613,6 +6050,9 @@ function dismissQcIssue(filePath, issueNames, expectedSize, expectedMtime) {
         size=excluded.size,mtime=excluded.mtime,dismissed_at=excluded.dismissed_at`);
     const now = new Date().toISOString();
     qcDb.transaction(() => { for (const issue of selected) save.run(target, issue, row.size, row.mtime, now); })();
+    recordHistory({ category: 'qc', action: 'marked_not_an_issue', origin: 'manual', filePath: target,
+        summary: `Marked ${selected.join(', ').replace(/_/g, ' ')} as Not an Issue for ${path.basename(target)}. Other QC findings were not dismissed.`,
+        details: { dismissedIssues: selected, size: row.size, mtime: row.mtime, dismissedAt: now } });
     return { success: true, dismissed: selected.length, remaining: current.size - selected.length };
 }
 
@@ -5626,6 +6066,7 @@ function dismissQcIssues(items) {
         size=excluded.size,mtime=excluded.mtime,dismissed_at=excluded.dismissed_at`);
     const now = new Date().toISOString();
     let dismissed = 0, skipped = 0;
+    const recorded = new Map();
     qcDb.transaction(() => {
         const seen = new Set();
         for (const item of targets) {
@@ -5641,10 +6082,17 @@ function dismissQcIssues(items) {
                 if (!current.has(issue) || seen.has(key)) { skipped++; continue; }
                 seen.add(key);
                 save.run(target, issue, row.size, row.mtime, now);
+                if (!recorded.has(target)) recorded.set(target, { issues: [], size: row.size, mtime: row.mtime });
+                recorded.get(target).issues.push(issue);
                 dismissed++;
             }
         }
     })();
+    for (const [filePath, item] of recorded) recordHistory({
+        category: 'qc', action: 'marked_not_an_issue', origin: 'manual', filePath,
+        summary: `Marked ${item.issues.join(', ').replace(/_/g, ' ')} as Not an Issue for ${path.basename(filePath)}. Other QC findings were not dismissed.`,
+        details: { dismissedIssues: item.issues, size: item.size, mtime: item.mtime, dismissedAt: now }
+    });
     return { success: true, requested: targets.length, dismissed, skipped };
 }
 
@@ -5870,6 +6318,9 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
                         resolveFileIssue(currentPath);
                         fixed++;
                         log(`[QC SPECIAL FIX] Moved and numbered Special: ${path.basename(previousPath)} -> ${path.basename(currentPath)}.`);
+                        recordHistory({ category: 'rename', action: 'special_relocated', origin: automaticQcActions ? 'automatic' : 'manual',
+                            series, filePath: currentPath, relatedPath: previousPath,
+                            summary: `Moved Special ${path.basename(previousPath)} to ${path.basename(currentPath)}.` });
                     } else {
                         remainingIssues.delete('special_needs_kavita_path');
                     }
@@ -5903,6 +6354,9 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
                         updateMovedChapterCoverReferences(currentPath, newPath);
                         qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(path.resolve(currentPath));
                         log(`[QC FIX] Renamed "${path.basename(currentPath)}" -> "${path.basename(newPath)}"`);
+                        recordHistory({ category: 'rename', action: 'qc_chapter_renamed', origin: automaticQcActions ? 'automatic' : 'manual',
+                            series, filePath: newPath, relatedPath: currentPath,
+                            summary: `QC renamed ${path.basename(currentPath)} to ${path.basename(newPath)}.` });
                         currentPath = newPath;
                         await applyCoverRuleToFile(currentPath, series).catch(error => log(`[COVER RENAME WARN] ${path.basename(currentPath)}: ${error.message}`, 'WARN'));
                         remainingIssues.delete('bad_name');
@@ -5949,6 +6403,8 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
                     if (result.missingTemplate) throw new Error(`The saved ${result.policy} policy requires a global or manga-specific ComicInfo template.`);
                     if (result.changed) {
                         log(`[QC FIX] Applied ComicInfo ${result.policy} to "${path.basename(currentPath)}".`);
+                        recordHistory({ category: 'metadata', action: `comicinfo_${result.policy}`, origin: automaticQcActions ? 'automatic' : 'manual',
+                            series, filePath: currentPath, summary: `QC applied ComicInfo ${result.policy} to ${path.basename(currentPath)}.` });
                         fixed++;
                     }
 
@@ -6205,10 +6661,13 @@ async function convertJxlArchive(filePath, { issue = null, alreadyLeased = false
         if (destRoot && isWithin(destRoot,fullPath)) {
             await scanLibrarySeriesDirectory(series).catch(error => log(`[JXL CONVERSION] Inventory refresh failed: ${error.message}`, 'WARN'));
         }
-        log(`[JXL CONVERSION] ${path.basename(fullPath)}: ${result.converted} JXL page(s) → ${result.webp} lossless WebP, ${result.png} lossless PNG; original in Recovery #${result.recoveryId}.`);
+        log(`[JXL CONVERSION] ${path.basename(fullPath)}: ${result.converted} JXL page(s) → ${result.webp} lossless WebP, ${result.png} lossless PNG; pre-conversion copy in Recovery #${result.recoveryId}.`);
+        recordHistory({ category: 'image', action: 'jxl_converted', origin: issue ? 'manual' : 'automatic',
+            series, filePath: fullPath, recoveryId: result.recoveryId,
+            summary: `Converted ${result.converted} JXL page(s) (${result.webp} lossless WebP, ${result.png} PNG).` });
         return {
             success: true, ...result, remainingUnsupported: remaining.length,
-            message: `Converted ${result.converted} JXL page(s) (${result.webp} WebP, ${result.png} PNG). Original saved to Recovery #${result.recoveryId}.${remaining.length ? ` ${remaining.length} other unsupported page(s) still require attention.` : ''}`
+            message: `Converted ${result.converted} JXL page(s) (${result.webp} WebP, ${result.png} PNG). Pre-conversion copy of ${path.basename(fullPath)} saved to Recovery #${result.recoveryId}.${remaining.length ? ` ${remaining.length} other unsupported page(s) still require attention.` : ''}`
         };
     } finally {
         activeJxlConversions.delete(pathKey(fullPath));
@@ -6239,14 +6698,18 @@ async function createRecoverySnapshotForPath(originalPath, series, reason = 'pag
         const result = db.prepare(`INSERT INTO recovery_items (original_path, backup_path, series, created_at, size, status)
             VALUES (?, ?, ?, ?, ?, 'available')`)
             .run(path.resolve(originalPath), path.resolve(backupPath), String(series || 'Unsorted'), now, stats.size);
-        return { id: Number(result.lastInsertRowid), originalPath: path.resolve(originalPath), backupPath, size: stats.size };
+        const recoveryId = Number(result.lastInsertRowid);
+        recordHistory({ category: 'recovery', action: 'snapshot', origin: 'system', series,
+            filePath: originalPath, relatedPath: backupPath, recoveryId,
+            summary: `Saved a pre-edit copy of ${path.basename(originalPath)} in Recovery #${recoveryId}.` });
+        return { id: recoveryId, originalPath: path.resolve(originalPath), backupPath, size: stats.size };
     } catch (error) {
         await fs.remove(backupPath).catch(() => {});
         throw error;
     }
 }
 
-async function createRecoveryForPath(originalPath, series, status = 'available') {
+async function createRecoveryForPath(originalPath, series, status = 'available', history = {}) {
     const stats = await fs.stat(originalPath);
     const { destRoot } = getRoots();
     const date = new Date();
@@ -6261,7 +6724,16 @@ async function createRecoveryForPath(originalPath, series, status = 'available')
         const result = db.prepare(`INSERT INTO recovery_items (original_path, backup_path, series, created_at, size, status)
             VALUES (?, ?, ?, ?, ?, ?)`)
             .run(path.resolve(originalPath), path.resolve(backupPath), String(series || 'Unsorted'), now, stats.size, status);
-        return { id: Number(result.lastInsertRowid), originalPath: path.resolve(originalPath), backupPath, size: stats.size };
+        const recoveryId = Number(result.lastInsertRowid);
+
+        recordHistory({ category: 'recovery', action: history.action || 'moved_to_recovery',
+            origin: history.origin || 'system', series,
+            filePath: originalPath, relatedPath: backupPath, recoveryId,
+            summary: history.reason
+                ? `${String(history.reason).trim().replace(/\.+$/, '')}. ${path.basename(originalPath)} moved to Recovery #${recoveryId}.`
+                : `Moved ${path.basename(originalPath)} to Recovery #${recoveryId}.`,
+            details: history.details || {} });
+        return { id: recoveryId, originalPath: path.resolve(originalPath), backupPath, size: stats.size };
     } catch (error) {
         await fs.move(backupPath, originalPath, { overwrite: false }).catch(() => {});
         throw error;
@@ -6314,7 +6786,11 @@ async function resolveConflictInternal(id, action) {
         try {
             for (const target of currentTargets) {
                 if (samePath(target, sourcePath) || !(await fs.pathExists(target))) continue;
-                recoveryItems.push(await createRecoveryForPath(target, conflict.target_series));
+                recoveryItems.push(await createRecoveryForPath(target, conflict.target_series, 'available', {
+                    action: 'conflict_losing_copy_archived', origin: 'manual',
+                    reason: `Chapter Conflict #${conflict.id}: selected ${path.basename(sourcePath)} as the winner; displaced library chapter ${path.basename(target)} was archived`,
+                    details: { conflictId: conflict.id, selectedChapter: path.basename(sourcePath), archivedRole: 'displaced library copy' }
+                }));
             }
             if (!alreadyCanonical) await fs.move(sourcePath, canonicalPath, { overwrite: false });
         } catch (error) {
@@ -6367,9 +6843,17 @@ async function resolveConflictInternal(id, action) {
     if (action === 'keep_library') {
 
         if (destRoot && isWithin(destRoot, sourcePath)) {
-            await createRecoveryForPath(sourcePath, conflict.target_series, 'available');
+            await createRecoveryForPath(sourcePath, conflict.target_series, 'available', {
+                action: 'conflict_losing_copy_archived', origin: 'manual',
+                reason: `Chapter Conflict #${conflict.id}: kept library chapter ${path.basename(existingPath)}; archived ${sourceRoot && isWithin(sourceRoot, sourcePath) ? 'incoming download' : 'other library copy'} ${path.basename(sourcePath)}`,
+                details: { conflictId: conflict.id, selectedChapter: path.basename(existingPath), archivedRole: sourceRoot && isWithin(sourceRoot, sourcePath) ? 'incoming download' : 'other library copy' }
+            });
         } else if (sourceRoot && isWithin(sourceRoot, sourcePath)) {
-            await createRecoveryForPath(sourcePath, conflict.target_series, 'available');
+            await createRecoveryForPath(sourcePath, conflict.target_series, 'available', {
+                action: 'conflict_losing_copy_archived', origin: 'manual',
+                reason: `Chapter Conflict #${conflict.id}: kept library chapter ${path.basename(existingPath)}; archived ${sourceRoot && isWithin(sourceRoot, sourcePath) ? 'incoming download' : 'other library copy'} ${path.basename(sourcePath)}`,
+                details: { conflictId: conflict.id, selectedChapter: path.basename(existingPath), archivedRole: sourceRoot && isWithin(sourceRoot, sourcePath) ? 'incoming download' : 'other library copy' }
+            });
             resolveFileIssue(sourcePath);
         } else {
             throw new Error('The source file is outside both configured roots. It was not deleted. Check Settings → Test Paths.');
@@ -6389,7 +6873,7 @@ async function resolveConflictInternal(id, action) {
 
 async function resolveConflict(id, action) {
 
-    const conflict = db.prepare("SELECT target_series, source_path FROM pending_conflicts WHERE id=? AND status='pending'").get(Number(id));
+    const conflict = db.prepare("SELECT target_series, source_path, destination_path FROM pending_conflicts WHERE id=? AND status='pending'").get(Number(id));
 
     const { sourceRoot } = getRoots();
     const originatedInDownloads = Boolean(conflict?.source_path && sourceRoot
@@ -6409,6 +6893,26 @@ async function resolveConflict(id, action) {
         if (conflict?.target_series && db.prepare('SELECT 1 FROM library_series_state WHERE lower(series)=lower(?)').get(conflict.target_series)) {
             await waitForLibrarySeriesScan(conflict.target_series);
             await scanLibrarySeriesDirectory(conflict.target_series).catch(error => log(`[LIBRARY INVENTORY] Refresh failed for ${conflict.target_series}: ${error.message}`, 'WARN'));
+        }
+        if (result?.success) {
+            const sourceName = path.basename(conflict?.source_path || '');
+            const libraryName = path.basename(conflict?.destination_path || '');
+            const sourceRole = originatedInDownloads ? 'incoming download' : 'library copy A';
+            const decision = action === 'use_download'
+                ? `kept ${sourceName} (${sourceRole}); archived displaced library copy ${libraryName} in Recovery`
+                : action === 'keep_library'
+                    ? `kept ${libraryName} (library copy B); archived ${sourceName} (${sourceRole}) in Recovery`
+                    : `flagged ${sourceName} (${sourceRole}) for Attention; neither chapter was modified`;
+            recordHistory({ category: 'conflict', action: action === 'send_to_attention' ? 'sent_to_attention' : 'resolved',
+                origin: 'manual', series: conflict?.target_series || '',
+                filePath: acceptedPath || conflict?.source_path || '', relatedPath: conflict?.destination_path || '',
+                summary: `Chapter Conflict #${id} resolved: ${decision}.`,
+                details: { conflictId: Number(id), decision: action, selectedRole: action === 'use_download' ? sourceRole : action === 'keep_library' ? 'library copy B' : null } });
+
+            if (action === 'use_download' && acceptedPath && conflict?.target_series &&
+                isKavitaRescanActionEnabled('conflict_winner_installed')) {
+                queueKavitaSeriesRescan(conflict.target_series, 'conflict_winner_installed');
+            }
         }
         return result;
     } finally {
@@ -6457,7 +6961,11 @@ async function deleteFileIssue(id) {
     await waitForCoverMutations();
     beginQcMutation();
     try {
-        const recovered = await createRecoveryForPath(fullPath, series);
+        const recovered = await createRecoveryForPath(fullPath, series, 'available', {
+            action: 'attention_file_removed', origin: 'manual',
+            reason: 'User moved this chapter from Attention into Recovery.',
+            details: { attentionIssue: issue.kind }
+        });
         db.prepare("UPDATE file_issues SET status='transferred', updated_at=?, reason=? WHERE id=?")
             .run(new Date().toISOString(), `Moved to Recovery #${recovered.id} by the user.`, issue.id);
         qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
@@ -6492,29 +7000,99 @@ function validateRecoveryPaths(item, { requireOriginal = true } = {}) {
     return { backup, recoveryRoot };
 }
 
-async function restoreRecoveryItem(id) {
-    const item = db.prepare("SELECT * FROM recovery_items WHERE id=? AND status='available'").get(Number(id));
-    if (!item) throw new Error('Recovery item not found or already used.');
-    validateRecoveryPaths(item);
-    const backupPresence = getPathPresence(item.backup_path);
-    if (backupPresence === null) throw new Error('The Recovery storage location is not accessible or its contents cannot be verified. The record was left unchanged.');
-    if (backupPresence === false) throw new Error('The recovery file is confirmed missing from disk. You can remove its stale Recovery record with Delete Permanently.');
-    const backupStat = await fs.lstat(item.backup_path);
-    if (!backupStat.isFile()) throw new Error('Recovery backup is not a regular CBZ file. Restore was not attempted.');
-    await fs.ensureDir(path.dirname(item.original_path));
-    let displaced = null;
-    if (await fs.pathExists(item.original_path)) displaced = await createRecoveryForPath(item.original_path, item.series);
-    try {
-        await fs.move(item.backup_path, item.original_path, { overwrite: false });
-    } catch (error) {
-        if (displaced && !(await fs.pathExists(displaced.originalPath)) && await fs.pathExists(displaced.backupPath)) {
-            await fs.move(displaced.backupPath, displaced.originalPath, { overwrite: false }).catch(() => {});
-        }
-        throw new Error(`Could not restore file: ${error.message}`);
+async function recoveryFilesIdentical(leftPath, rightPath) {
+    const nodeFs = require('node:fs/promises');
+    const [leftStat, rightStat] = await Promise.all([fs.lstat(leftPath), fs.lstat(rightPath)]);
+    if (!leftStat.isFile() || !rightStat.isFile() || leftStat.isSymbolicLink() || rightStat.isSymbolicLink()) {
+        throw new Error('Recovery restore will only replace ordinary files.');
     }
-    db.prepare("UPDATE recovery_items SET status='restored' WHERE id=?").run(item.id);
-    log(`[RECOVERY] Restored "${path.basename(item.original_path)}". ${displaced ? 'The current version was moved into Recovery.' : ''}`);
-    return { success: true, message: displaced ? 'Previous version restored; the replaced version is now in Recovery.' : 'File restored.' };
+    if (leftStat.size !== rightStat.size) return false;
+    const [left, right] = await Promise.all([nodeFs.open(leftPath, 'r'), nodeFs.open(rightPath, 'r')]);
+    const blockA = Buffer.allocUnsafe(512 * 1024);
+    const blockB = Buffer.allocUnsafe(512 * 1024);
+    try {
+        for (let offset = 0; offset < leftStat.size; ) {
+            const length = Math.min(blockA.length, leftStat.size - offset);
+            const [a, b] = await Promise.all([
+                left.read(blockA, 0, length, offset), right.read(blockB, 0, length, offset)
+            ]);
+            if (a.bytesRead !== length || b.bytesRead !== length ||
+                !blockA.subarray(0, length).equals(blockB.subarray(0, length))) return false;
+            offset += length;
+        }
+        return true;
+    } finally { await Promise.allSettled([left.close(), right.close()]); }
+}
+
+async function restoreRecoveryItem(id) {
+
+    if (pipelinePromise) throw new Error('A pipeline is processing Downloads. Restore after that run finishes. No files were moved.');
+    beginQcMutation();
+    try {
+        const item = db.prepare("SELECT * FROM recovery_items WHERE id=? AND status='available'").get(Number(id));
+        if (!item) throw new Error('Recovery item not found or already used.');
+        validateRecoveryPaths(item);
+        const { sourceRoot } = getRoots();
+        const toDownloads = Boolean(sourceRoot && isWithin(sourceRoot, item.original_path)
+            && !samePath(sourceRoot, item.original_path));
+        const destinationRole = toDownloads ? 'Downloads' : 'library';
+        const backupPresence = getPathPresence(item.backup_path);
+        if (backupPresence === null) throw new Error('The Recovery storage location is not accessible or its contents cannot be verified. The record was left unchanged.');
+        if (backupPresence === false) throw new Error('The recovery file is confirmed missing from disk. You can remove its stale Recovery record with Delete Permanently.');
+        const backupStat = await fs.lstat(item.backup_path);
+        if (!backupStat.isFile() || backupStat.isSymbolicLink()) throw new Error('Recovery backup is not a regular CBZ file. Restore was not attempted.');
+        await fs.ensureDir(path.dirname(item.original_path));
+
+        const destinationPresence = getPathPresence(item.original_path);
+        if (destinationPresence === null) throw new Error(`Cannot verify the ${destinationRole} restore destination: ${item.original_path}. No files were moved.`);
+        if (destinationPresence === true) {
+            if (await recoveryFilesIdentical(item.backup_path, item.original_path)) {
+                await fs.unlink(item.backup_path);
+                db.prepare("UPDATE recovery_items SET status='restored' WHERE id=?").run(item.id);
+                log(`[RECOVERY] Recovery #${item.id}: identical CBZ already exists in ${destinationRole} at ${item.original_path}; no file was displaced.`);
+                recordHistory({ category: 'recovery', action: 'already_present', origin: 'manual',
+                    series: item.series, filePath: item.original_path, recoveryId: item.id,
+                    summary: `Recovery #${item.id} completed: an identical CBZ already exists in ${destinationRole} at ${item.original_path}. No other file was moved.`,
+                    details: { destinationRole, restoredRecoveryId: item.id, displacedRecoveryId: null } });
+                return { success: true, restoredId: item.id, displacedRecoveryId: null,
+                    restoredFilename: path.basename(item.original_path), restoredPath: item.original_path,
+                    alreadyPresent: true, message: `Recovery #${item.id}: ${path.basename(item.original_path)} already exists in ${destinationRole}. No other file was moved to Recovery.` };
+            }
+
+            if (toDownloads) {
+                log(`[RECOVERY] Restore #${item.id} stopped: a different file currently occupies Downloads path ${item.original_path}. No files were moved.`, 'WARN');
+                throw new Error(`Cannot restore Recovery #${item.id} because Downloads already has a different CBZ at ${item.original_path}. Neither file was moved. The Recovery copy is still available.`);
+            }
+        }
+        let displaced = null;
+        if (destinationPresence === true) displaced = await createRecoveryForPath(item.original_path, item.series, 'available', {
+            action: 'displaced_for_restore', origin: 'manual',
+            reason: `A library chapter was archived to make room for restoring Recovery #${item.id}`,
+            details: { restoredRecoveryId: item.id, displacedRole: 'library chapter' }
+        });
+        try {
+            await fs.move(item.backup_path, item.original_path, { overwrite: false });
+        } catch (error) {
+            if (displaced && !(await fs.pathExists(displaced.originalPath)) && await fs.pathExists(displaced.backupPath)) {
+                await fs.move(displaced.backupPath, displaced.originalPath, { overwrite: false }).catch(() => {});
+                db.prepare("UPDATE recovery_items SET status='restored_after_error' WHERE id=?").run(displaced.id);
+            }
+            throw new Error(`Could not restore file: ${error.message}`);
+        }
+        db.prepare("UPDATE recovery_items SET status='restored' WHERE id=?").run(item.id);
+        log(`[RECOVERY] Restored Recovery #${item.id} to ${destinationRole}: ${item.original_path}.${displaced ? ` Displaced library chapter saved in Recovery #${displaced.id}.` : ''}`);
+        recordHistory({ category: 'recovery', action: 'restored', origin: 'manual', series: item.series,
+            filePath: item.original_path, relatedPath: item.backup_path, recoveryId: item.id,
+            summary: `Restored Recovery #${item.id} to ${destinationRole}: ${item.original_path}.${displaced ? ` The displaced library chapter was moved to Recovery #${displaced.id}.` : ''}`,
+            details: { restoredRecoveryId: item.id, displacedRecoveryId: displaced?.id || null, destinationRole } });
+        return { success: true, restoredId: item.id, displacedRecoveryId: displaced?.id || null,
+            restoredFilename: path.basename(item.original_path), restoredPath: item.original_path,
+            message: displaced
+                ? `Recovery #${item.id} was restored to the library: ${item.original_path}. The displaced library chapter was saved to Recovery #${displaced.id}.`
+                : `Recovery #${item.id} was restored to ${destinationRole}: ${item.original_path}.` };
+    } finally {
+        endQcMutation();
+    }
 }
 
 async function deleteRecoveryItem(id) {
@@ -6526,6 +7104,8 @@ async function deleteRecoveryItem(id) {
     if (backupPresence === false) {
         db.prepare("UPDATE recovery_items SET status='deleted' WHERE id=?").run(item.id);
         log(`[RECOVERY] Removed stale index record #${item.id}; its backup file was already missing.`, 'WARN');
+        recordHistory({ category: 'recovery', action: 'deleted_stale_record', origin: 'manual', series: item.series,
+            filePath: item.original_path, recoveryId: item.id, summary: `Removed missing Recovery record #${item.id}.` });
         return { success: true };
     }
 
@@ -6534,6 +7114,9 @@ async function deleteRecoveryItem(id) {
     await fs.unlink(item.backup_path);
     db.prepare("UPDATE recovery_items SET status='deleted' WHERE id=?").run(item.id);
     log(`[RECOVERY] Permanently deleted "${path.basename(item.backup_path)}" at the user's request.`);
+    recordHistory({ category: 'recovery', action: 'deleted_permanently', origin: 'manual', series: item.series,
+        filePath: item.original_path, relatedPath: item.backup_path, recoveryId: item.id,
+        summary: `Permanently deleted Recovery backup #${item.id}.` });
     return { success: true };
 }
 
@@ -6605,6 +7188,8 @@ async function purgeExpiredRecovery() {
         }
 
         db.prepare("UPDATE recovery_items SET status='expired' WHERE id=? AND status='available'").run(item.id);
+        recordHistory({ category: 'recovery', action: 'expired', origin: 'automatic', series: item.series,
+            filePath: item.original_path, recoveryId: item.id, summary: `Recovery backup #${item.id} expired under the saved retention policy.` });
         expired++;
     }
     if (expired) log(`[RECOVERY] Retention expired ${expired} Recovery backup(s) older than ${days} days.`);
@@ -6661,38 +7246,8 @@ async function scanSeries() {
         sourceGroups.get(key).push(source);
     }
 
-    let existingMappings = db.prepare('SELECT * FROM series_mappings').all();
-
-    autoAttachExactTitlePaths(sourceSeries, existingMappings);
-
-    let activeBySource = new Map();
-    for (const mapping of existingMappings.filter(item => item.active)) {
-        const key = mapping.source_folder.trim().toLowerCase();
-        if (!activeBySource.has(key)) activeBySource.set(key, []);
-        activeBySource.get(key).push(mapping);
-    }
-
-    for (const [key, candidates] of sourceGroups) {
-        if (activeBySource.has(key) || !candidates.length) continue;
-        const exact = destSeries.find(name => name.trim().toLowerCase() === key);
-        if (!exact) continue;
-        const source = candidates[0];
-        try {
-            const now = new Date().toISOString();
-            const result = db.prepare('INSERT INTO series_mappings (source_folder, target_series, active, source_path, source_file_count, source_last_seen) VALUES (?, ?, 1, ?, ?, ?)')
-                .run(source.name, exact, path.resolve(source.path), source.count, now);
-            const mappingId = Number(result.lastInsertRowid);
-            const mapping = { id: mappingId, source_folder: source.name, target_series: exact, active: 1, source_path: path.resolve(source.path) };
-            db.prepare('INSERT OR IGNORE INTO series_mapping_sources (mapping_id, source_folder, source_path, source_file_count, last_seen) VALUES (?, ?, ?, ?, ?)')
-                .run(mappingId, source.name, path.resolve(source.path), source.count, now);
-            activeBySource.set(key, [mapping]);
-            autoAttachExactTitlePaths(candidates, [mapping]);
-            log(`Auto-mapped exact folder title: "${source.name}" -> "${exact}" (${candidates.length} physical path(s)).`);
-        } catch (error) {
-            log(`Could not auto-map exact source title "${source.name}": ${error.message}`, 'WARN');
-        }
-    }
-
+    autoMapExactLibraryTitles(sourceSeries, destSeries);
+    let existingMappings;
     existingMappings = db.prepare('SELECT * FROM series_mappings ORDER BY pk_natural_key(target_series), pk_natural_key(source_folder)').all();
     const allSavedSources = db.prepare('SELECT * FROM series_mapping_sources ORDER BY pk_natural_key(source_folder), pk_natural_key(source_path)').all();
     const sourcesByMapping = new Map();
@@ -6746,7 +7301,7 @@ async function inspectPipelineQcArchive(filePath) {
     let issues = [];
     let reason = '';
     const parsed = parseQcChapterPath(absolute, series);
-    if (!hasCorrectName(absolute, series)) {
+    if (!hasCorrectName(absolute, series) || hasSeasonTitleShorthand(path.basename(absolute), series)) {
         issues.push('bad_name');
         reason = `The filename does not start with the exact saved series capitalization "${series} - ".`;
     }
@@ -6797,15 +7352,28 @@ async function runPipelineQcWorker() {
     pipelineQcWorkerRunning = true;
     let scanned = 0, repaired = 0, routed = 0;
     let includedPipelinePass = false;
+    let activePass = null;
     try {
         while (pipelineQcWorkerRequested && String(getSetting('autoQC','false')) === 'true') {
             pipelineQcWorkerRequested = false;
             const includeExistingFindings = pipelineQcExistingFindingsRequested;
             pipelineQcExistingFindingsRequested = false;
+            const incomingConflicts = includeExistingFindings ? pipelineConflictsAwaitingQcSummary : 0;
+            const existingConflictsEncountered = includeExistingFindings ? pipelineExistingConflictsAwaitingQcSummary : 0;
+            if (includeExistingFindings) { pipelineConflictsAwaitingQcSummary = 0; pipelineExistingConflictsAwaitingQcSummary = 0; }
+            const conflictsBeforePass = automaticQcConflictsQueued;
             includedPipelinePass ||= includeExistingFindings;
             const candidates = [...new Set([...pipelineQcCandidates, ...conflictQcCandidates])];
+            activePass = { startedAt: new Date().toISOString(), mode: includeExistingFindings ? 'post_pipeline' : 'post_conflict',
+                candidateFiles: candidates.length, reviewed: 0, selected: 0, duplicatesArchived: 0, duplicateGroupsForReview: 0, directoryErrors: 0,
+                startingScanned: scanned, startingRepaired: repaired, startingRouted: routed, visited: 0,
+                incomingConflicts, existingConflictsEncountered, conflictsBeforePass };
             pipelineQcCandidates.clear();
             conflictQcCandidates.clear();
+            recordHistory({ category: 'qc', action: 'automatic_qc_started', status: 'started',
+                origin: 'automatic', summary: `${activePass.mode === 'post_pipeline' ? 'Post-pipeline' : 'Post-conflict'} Automatic QC started.`,
+                details: { workflow: activePass.mode === 'post_pipeline' ? 'Post-pipeline Automatic QC' : 'Post-conflict Automatic QC',
+                    startedAt: activePass.startedAt, candidateFiles: candidates.length } });
             if (candidates.length && !includeExistingFindings) {
                 log(`[CONFLICT QC START] Checking ${candidates.length} accepted chapter(s) with the enabled Automatic QC actions.`);
             }
@@ -6833,6 +7401,7 @@ async function runPipelineQcWorker() {
                 const resolved = path.resolve(target);
                 if (handled.has(resolved)) return;
                 handled.add(resolved);
+                activePass.visited++;
 
                 const actions = getAutomaticQcActions(getSetting);
                 if (actions.convertJxl) {
@@ -6869,6 +7438,7 @@ async function runPipelineQcWorker() {
                     if (!rows.length) break;
                     for (const row of rows) {
                         cursor = row.path;
+                        activePass.reviewed++;
                         let existingIssues = [];
                         try { existingIssues = filterDismissedQcIssues(row.path, row.size, row.mtime, JSON.parse(row.issues)); } catch (_) {}
                         const actions = getAutomaticQcActions(getSetting);
@@ -6877,6 +7447,7 @@ async function runPipelineQcWorker() {
                         }
                         if (handled.has(path.resolve(row.path))) continue;
                         if (!hasAutomaticQcActionableIssue(existingIssues, actions, getComicInfoPolicy(seriesNameFromPath(row.path,getRoots().destRoot)))) continue;
+                        activePass.selected++;
                         await inspect(row.path);
                     }
                     await flush();
@@ -6894,19 +7465,42 @@ async function runPipelineQcWorker() {
                         if (result.interrupted) continue;
                         const actions = getAutomaticQcActions(getSetting);
                         if (!actions.resolveDuplicates) break;
-                        await processDirectoryDuplicateGroups(result.groups,{
+                        const duplicateResult = await processDirectoryDuplicateGroups(result.groups,{
                             generationAtStart:pipelineGeneration,allowRenames:actions.repairNames,
                             allowReviewRouting:actions.routeToReview, applyGlobalIgnoresToLibrary:actions.applyGlobalIgnoresToLibrary
                         });
-                    } catch (error) { log(`[PIPELINE QC DUPLICATES] ${directory}: ${error.message}`, 'WARN'); }
+                        activePass.duplicatesArchived += Number(duplicateResult?.archived || 0);
+                        activePass.duplicateGroupsForReview += Number(duplicateResult?.flagged || 0);
+                    } catch (error) {
+                        activePass.directoryErrors++;
+                        log(`[PIPELINE QC DUPLICATES] ${directory}: ${error.message}`, 'WARN');
+                    }
                     await new Promise(resolve => setImmediate(resolve));
                 }
             }
+            recordHistory(automaticQcHistory({ mode: activePass.mode, startedAt: activePass.startedAt,
+                candidateFiles: activePass.candidateFiles, filesVisited: activePass.visited,
+                conflictsQueuedByPipeline: activePass.incomingConflicts, existingConflictsEncountered: activePass.existingConflictsEncountered, conflictsQueuedByAutomaticQc: automaticQcConflictsQueued - activePass.conflictsBeforePass,
+                filesWithFindings: scanned - activePass.startingScanned,
+                cachedFindingsReviewed: activePass.reviewed, cachedFindingsSelected: activePass.selected,
+                repairs: repaired - activePass.startingRepaired, reviewItemsRouted: routed - activePass.startingRouted,
+                duplicateCopiesArchived: activePass.duplicatesArchived, duplicateGroupsForReview: activePass.duplicateGroupsForReview,
+                directoryErrors: activePass.directoryErrors,
+                stopped: String(getSetting('autoQC','false')) !== 'true' }));
+            activePass = null;
         }
         if (scanned || repaired || routed) {
             log(`[${includedPipelinePass ? 'PIPELINE QC' : 'CONFLICT QC'}] Checked ${scanned} chapter(s), applied ${repaired} repair(s), routed ${routed} review item(s). No full-library scan was started.`);
         }
     } catch (error) {
+        if (activePass) recordHistory(automaticQcHistory({ mode: activePass.mode, startedAt: activePass.startedAt,
+            candidateFiles: activePass.candidateFiles, filesVisited: activePass.visited,
+            conflictsQueuedByPipeline: activePass.incomingConflicts, existingConflictsEncountered: activePass.existingConflictsEncountered, conflictsQueuedByAutomaticQc: automaticQcConflictsQueued - activePass.conflictsBeforePass,
+            filesWithFindings: scanned - activePass.startingScanned,
+            cachedFindingsReviewed: activePass.reviewed, cachedFindingsSelected: activePass.selected,
+            repairs: repaired - activePass.startingRepaired, reviewItemsRouted: routed - activePass.startingRouted,
+            duplicateCopiesArchived: activePass.duplicatesArchived, duplicateGroupsForReview: activePass.duplicateGroupsForReview,
+            directoryErrors: activePass.directoryErrors, error: error.message }));
         log(`[AUTOMATIC QC] Pass could not complete: ${error.stack || error.message}`, 'ERROR');
     } finally {
         pipelineQcWorkerRunning = false;
@@ -6919,6 +7513,9 @@ function queuePipelineQcWorker({ conflictPath = '' } = {}) {
         pipelineQcCandidates.clear();
         conflictQcCandidates.clear();
         pipelineQcExistingFindingsRequested = false;
+
+        pipelineConflictsAwaitingQcSummary = 0;
+        pipelineExistingConflictsAwaitingQcSummary = 0;
         return false;
     }
     if (conflictPath) {
@@ -6934,16 +7531,23 @@ function queuePipelineQcWorker({ conflictPath = '' } = {}) {
     return true;
 }
 
-async function runPipeline() {
+async function runPipeline({ origin = 'automatic' } = {}) {
     if (pipelinePromise) {
         log('Pipeline request ignored because another pipeline run is already in progress.', 'WARN');
         return pipelinePromise;
     }
     pipelineGeneration++;
+    currentPipelineConflictsQueued = 0;
+    currentPipelineExistingConflicts = 0;
+    existingConflictsSeenThisPipeline.clear();
+    pipelineOrigin = origin === 'manual' ? 'manual' : 'automatic';
     pipelinePromise = (async () => {
         let completedNormally = false;
         const startedAt = Date.now();
         log('Pipeline started.');
+        recordHistory({ category: 'pipeline', action: 'pipeline_started', origin: pipelineOrigin,
+            status: 'started', summary: 'Started download processing.',
+            details: { runId: pipelineGeneration, startedAt: new Date(startedAt).toISOString() } });
         try {
 
             await waitForQcMutations();
@@ -6967,6 +7571,15 @@ async function runPipeline() {
             await purgeExpiredRecovery();
             const elapsed = Math.round((Date.now() - startedAt) / 1000);
             log(`Pipeline finished in ${elapsed}s.`);
+            recordHistory({ category: 'pipeline', action: 'pipeline_completed', origin: pipelineOrigin,
+                summary: `Completed pipeline processing in ${elapsed} second(s).`,
+                details: { durationSeconds: elapsed, conflictsQueued: currentPipelineConflictsQueued, existingConflictsEncountered: currentPipelineExistingConflicts } });
+            if (getSetting('historyAutoPrune', 'false') === 'true') {
+                try {
+                    const removed = activityHistory.pruneOlderThan(Number(getSetting('historyRetentionDays', '365')));
+                    if (removed) log(`[HISTORY] Removed ${removed} entries beyond the configured History retention period.`);
+                } catch (error) { log(`[HISTORY] Retention cleanup skipped: ${error.message}`, 'WARN'); }
+            }
             await sendNotification('', {
                 event: 'pipeline_completed',
                 details: { elapsedSeconds: elapsed, folders: moveResult?.folders, matched: moveResult?.matched }
@@ -6978,6 +7591,8 @@ async function runPipeline() {
             return { success: true, elapsedSeconds: elapsed };
         } catch (error) {
             log(`Pipeline failed: ${error.stack || error.message}`, 'ERROR');
+            recordHistory({ category: 'pipeline', action: 'pipeline_failed', origin: pipelineOrigin,
+                summary: `Pipeline failed: ${String(error.message || 'Unknown error').slice(0, 350)}` });
             try {
                 const alert = await sendNotification('', { event: 'pipeline_failed', details: { reason: error.message } });
                 if (alert.sent) log(`Failure webhook request returned HTTP ${alert.status}; Home Assistant automation execution is not confirmed.`);
@@ -6986,9 +7601,16 @@ async function runPipeline() {
             throw error;
         } finally {
             pipelinePromise = null;
+            pipelineOrigin = 'automatic';
             setImmediate(processCoverJobs);
-            if (completedNormally) queuePipelineQcWorker();
-            else pipelineQcCandidates.clear();
+            if (completedNormally) {
+
+                if (String(getSetting('autoQC','false')) === 'true') {
+                    pipelineConflictsAwaitingQcSummary += currentPipelineConflictsQueued;
+                    pipelineExistingConflictsAwaitingQcSummary += currentPipelineExistingConflicts;
+                }
+                queuePipelineQcWorker();
+            } else pipelineQcCandidates.clear();
         }
     })();
     return pipelinePromise;
@@ -7006,6 +7628,7 @@ module.exports = {
     applyComicInfoPolicyToLibrary,
     scanLibraryHealth,
     startQcScan,
+    resetQcFileCache,
     isQcScanRunning: () => Boolean(activeQcJob && activeQcJob.status === 'running'),
     resumeInterruptedQcScan,
     getQcScanStatus,
@@ -7097,6 +7720,8 @@ module.exports = {
     saveKavitaSeriesCoverSource,
     downloadKavitaMainCover,
     setKavitaAutoCover,
+    getKavitaAutoCoverDefaults,
+    saveKavitaAutoCoverDefaults,
     importSeriesCoverImage,
     getCoverPreview,
     getCoverPreviewCandidate,

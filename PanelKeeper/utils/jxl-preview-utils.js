@@ -1,12 +1,20 @@
 'use strict';
 
 const path = require('path');
+const fs = require('fs');
 
 const MAX_JXL_INPUT_BYTES = 48 * 1024 * 1024;
 const MAX_ZIP_COMPRESSED_BYTES = 64 * 1024 * 1024;
 const MAX_JXL_PIXELS = 40_000_000;
 
 const MAX_LOSSLESS_WEBP_DIMENSION = 16_384;
+
+const MAX_PREVIEW_CACHE_BYTES = 24 * 1024 * 1024;
+const MAX_PREVIEW_ENTRY_BYTES = 4 * 1024 * 1024;
+const previewCache = new Map();
+const previewInFlight = new Map();
+let previewCacheBytes = 0;
+
 const MAX_CONCURRENT_PREVIEWS = 2;
 const MAX_QUEUED_PREVIEWS = 32;
 let activePreviews = 0;
@@ -132,7 +140,7 @@ async function encodeDecodedPreview(decoded) {
     }
 }
 
-async function previewJxlEntry(zip, archivePath, entry) {
+async function decodeJxlEntry(zip, archivePath, entry) {
     if (!isJxlPage(entry?.name)) throw previewError('Only JXL pages can use this preview decoder.');
     if (entry.encrypted || ![0, 8].includes(entry.method)) throw previewError('This JXL page uses unsupported ZIP encryption or compression.');
     if (!Number.isSafeInteger(entry.uncompressedSize) || entry.uncompressedSize < 1 || entry.uncompressedSize > MAX_JXL_INPUT_BYTES) {
@@ -157,6 +165,40 @@ async function previewJxlEntry(zip, archivePath, entry) {
             throw previewError(`Could not preview this JXL page: ${error.message}`);
         }
     });
+}
+
+async function previewJxlEntry(zip, archivePath, entry) {
+    const stats = await fs.promises.stat(archivePath);
+    const key = JSON.stringify([path.resolve(archivePath), stats.size, stats.mtimeMs, stats.ctimeMs,
+        entry?.name, entry?.index, entry?.crc32, entry?.uncompressedSize, entry?.compressedSize]);
+    const cached = previewCache.get(key);
+    if (cached) {
+        previewCache.delete(key);
+        previewCache.set(key, cached);
+        return cached;
+    }
+    if (previewInFlight.has(key)) return previewInFlight.get(key);
+    const job = (async () => {
+        const preview = await decodeJxlEntry(zip, archivePath, entry);
+        if (preview?.data?.length <= MAX_PREVIEW_ENTRY_BYTES) {
+            const after = await fs.promises.stat(archivePath).catch(() => null);
+            if (after && after.size === stats.size && after.mtimeMs === stats.mtimeMs && after.ctimeMs === stats.ctimeMs) {
+                previewCache.set(key, preview);
+                previewCacheBytes += preview.data.length;
+                while (previewCacheBytes > MAX_PREVIEW_CACHE_BYTES) {
+                    const oldest = previewCache.keys().next().value;
+                    if (oldest === undefined) break;
+                    const removed = previewCache.get(oldest);
+                    previewCache.delete(oldest);
+                    previewCacheBytes -= removed.data.length;
+                }
+            }
+        }
+        return preview;
+    })();
+    previewInFlight.set(key, job);
+    try { return await job; }
+    finally { previewInFlight.delete(key); }
 }
 
 module.exports = { isJxlPage, previewJxlEntry, encodeDecodedPreview, isLosslessWebP, MAX_JXL_INPUT_BYTES, MAX_JXL_PIXELS, MAX_LOSSLESS_WEBP_DIMENSION };

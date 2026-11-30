@@ -37,6 +37,25 @@ db.exec(`
         source_last_seen TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS activity_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        category TEXT NOT NULL,
+        action TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'system',
+        status TEXT NOT NULL DEFAULT 'completed',
+        series TEXT NOT NULL DEFAULT '',
+        file_path TEXT NOT NULL DEFAULT '',
+        related_path TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}',
+        recovery_id INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_history_filter ON activity_history(category, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_history_date ON activity_history(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_history_series ON activity_history(series COLLATE NOCASE, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_history_recovery ON activity_history(recovery_id);
+
     CREATE TABLE IF NOT EXISTS job_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT NOT NULL,
@@ -99,8 +118,6 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_file_issues_status ON file_issues(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_recovery_status ON recovery_items(status, created_at DESC);
 
-    -- A persistent, searchable inventory of chapters in each library manga.
-    -- Catalog scans are directory-based and resumable; this is not the full QC cache.
     CREATE TABLE IF NOT EXISTS library_series_state (
         series TEXT PRIMARY KEY,
         completed INTEGER NOT NULL DEFAULT 0,
@@ -135,9 +152,6 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_library_inventory_series ON library_chapter_inventory(series, chapter_number, letter_suffix);
     CREATE INDEX IF NOT EXISTS idx_library_inventory_key ON library_chapter_inventory(series, chapter_key);
 
-    -- A completed manga keeps a baseline of chapter identities so later
-    -- successful inventory scans can detect files that have disappeared,
-    -- including missing chapters after the last currently present number.
     CREATE TABLE IF NOT EXISTS library_completion_tracking (
         series TEXT PRIMARY KEY,
         baseline_ready INTEGER NOT NULL DEFAULT 0,
@@ -162,19 +176,12 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_completed_chapters_missing_series
         ON library_completed_chapters(lower(series)) WHERE missing_since IS NOT NULL;
 
-    -- Stable Kavita SP## assignments for named Specials. This lets an unnamed
-    -- Special label keep the same numeric marker across rescans and reruns.
-    -- Volume handling is opt-in per destination manga. 'off' preserves the
-    -- existing chapter-only behavior; 'volume-chapters' separates chapter IDs
-    -- by volume; 'volume-only' treats each CBZ as a complete volume.
     CREATE TABLE IF NOT EXISTS series_volume_settings (
         series TEXT PRIMARY KEY,
         volume_mode TEXT NOT NULL DEFAULT 'off',
         updated_at TEXT NOT NULL
     );
 
-    -- Per-destination-manga filename terms that should be ignored by the
-    -- chapter parser. One set is shared by every mapped source for the manga.
     CREATE TABLE IF NOT EXISTS series_ignored_terms (
         series TEXT PRIMARY KEY,
         terms_json TEXT NOT NULL DEFAULT '[]',
@@ -216,7 +223,6 @@ db.exec(`
     );
     CREATE INDEX IF NOT EXISTS idx_library_catalog_queue ON library_catalog_queue(job_id, status, id);
 
-    -- Additional physical download paths can feed the same manga series.
     CREATE TABLE IF NOT EXISTS series_mapping_sources (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         mapping_id INTEGER NOT NULL,
@@ -231,9 +237,6 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_mapping_sources_path ON series_mapping_sources(source_path);
     CREATE INDEX IF NOT EXISTS idx_mapping_sources_folder ON series_mapping_sources(source_folder COLLATE NOCASE);
 
-    -- Cover rules are attached to the destination manga name and carried forward
-    -- when a mapping is renamed. Managed archive entries provide an additional
-    -- idempotency marker inside every CBZ.
     CREATE TABLE IF NOT EXISTS series_cover_rules (
         target_series TEXT PRIMARY KEY,
         enabled INTEGER NOT NULL DEFAULT 0,
@@ -252,8 +255,6 @@ db.exec(`
         applied_at TEXT NOT NULL
     );
 
-    -- Optional per-manga mapping to a Kavita series-level (main manga) cover.
-    -- API credentials are stored only in settings and never returned to the browser.
     CREATE TABLE IF NOT EXISTS series_kavita_cover_sources (
         target_series TEXT PRIMARY KEY,
         enabled INTEGER NOT NULL DEFAULT 0,
@@ -295,8 +296,6 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_cover_insertions_series ON cover_insertions(series, archive_path);
     CREATE INDEX IF NOT EXISTS idx_cover_items_queue ON cover_update_items(job_id, status, id);
 
-    -- Optional per-chapter generated cover design. This takes priority over the
-    -- static series-cover rule while enabled, but leaves the static rule intact.
     CREATE TABLE IF NOT EXISTS series_chapter_cover_designs (
         target_series TEXT PRIMARY KEY,
         enabled INTEGER NOT NULL DEFAULT 0,
@@ -355,14 +354,12 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_chapter_cover_insertions_series ON chapter_cover_insertions(series, archive_path);
     CREATE INDEX IF NOT EXISTS idx_chapter_cover_items_queue ON chapter_cover_job_items(job_id, status, id);
 
-    -- Background bulk management for Kavita Auto Cover. The requested series
-    -- list and per-series outcomes are persisted so a large batch can resume
-    -- safely after a PanelKeeper restart.
     CREATE TABLE IF NOT EXISTS kavita_auto_cover_bulk_jobs (
         id TEXT PRIMARY KEY,
         action TEXT NOT NULL,
         series_json TEXT NOT NULL,
         results_json TEXT NOT NULL DEFAULT '[]',
+        design_json TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL DEFAULT 'queued',
         total INTEGER NOT NULL DEFAULT 0,
         done INTEGER NOT NULL DEFAULT 0,
@@ -377,6 +374,14 @@ db.exec(`
     );
     CREATE INDEX IF NOT EXISTS idx_kavita_auto_cover_bulk_status ON kavita_auto_cover_bulk_jobs(status, created_at);
 `);
+
+if (!db.prepare("PRAGMA table_info(activity_history)").all().some(column => column.name === 'details_json')) {
+    db.exec("ALTER TABLE activity_history ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'");
+}
+
+if (!db.prepare("PRAGMA table_info(kavita_auto_cover_bulk_jobs)").all().some(column => column.name === 'design_json')) {
+    db.exec("ALTER TABLE kavita_auto_cover_bulk_jobs ADD COLUMN design_json TEXT NOT NULL DEFAULT '{}'");
+}
 
 const defaultSettings = {
     sourceRoot: process.env.MANGA_SOURCE_ROOT || '',
@@ -412,6 +417,15 @@ const defaultSettings = {
     backupRetentionDays: '14',
 
     recoveryAutoExpire: 'true',
+
+    historyAutoPrune: 'false',
+    historyRetentionDays: '365',
+
+    kavitaRescanOnChanges: 'false',
+    kavitaRescanImports: 'true',
+    kavitaRescanEdits: 'true',
+    kavitaRescanCovers: 'true',
+    kavitaAutoCoverDesign: JSON.stringify({ template: 'Chapter {number}', position: 'bottom-center', fontSize: 10, textColor: '#ffffff', outlineColor: '#000000', outlineWidth: 3, panelEnabled: true, panelColor: '#000000', panelOpacity: 0.35 }),
     minimumFileAgeSeconds: '120',
     logRetention: '5000',
     logFileMaxMB: '2'

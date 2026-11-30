@@ -31,16 +31,14 @@ function normalizeDesign(input = {}) {
     };
 }
 
-function normalizeKavitaAutoCoverDesign(input = {}) {
-    const current = normalizeDesign(input);
-    return normalizeDesign({
-        ...current,
-        position: 'bottom-center',
-        fontSize: Math.max(10, current.fontSize),
+const DEFAULT_KAVITA_AUTO_COVER_DESIGN = Object.freeze({
+    template: 'Chapter {number}', position: 'bottom-center', fontSize: 10,
+    textColor: '#ffffff', outlineColor: '#000000', outlineWidth: 3,
+    panelEnabled: true, panelColor: '#000000', panelOpacity: 0.35
+});
 
-        panelEnabled: true,
-        panelOpacity: 0.35
-    });
+function normalizeKavitaAutoCoverDesign(input = {}) {
+    return normalizeDesign({ ...DEFAULT_KAVITA_AUTO_COVER_DESIGN, ...(input && typeof input === 'object' ? input : {}) });
 }
 
 function xmlEscape(value) {
@@ -152,6 +150,7 @@ module.exports = {
     POSITIONS,
     normalizeDesign,
     normalizeKavitaAutoCoverDesign,
+    DEFAULT_KAVITA_AUTO_COVER_DESIGN,
     formatTemplate,
     wrapText,
     buildOverlaySvg,

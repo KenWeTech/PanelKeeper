@@ -93,6 +93,9 @@
         .view { display: none; }
         .view.active { display: block; }
         .section-title { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 15px; }
+        #conflicts .queue-heading, #attention .queue-heading, #recovery .queue-heading { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:12px; }
+        .queue-heading > div { min-width:0; }
+        .queue-heading > button { align-self:start; justify-self:end; white-space:nowrap; margin:0; }
         h2 { font-size: 18px; margin: 0; letter-spacing: -.2px; }
         h3 { font-size: 14px; margin: 0 0 10px; }
         p { margin: 7px 0; }
@@ -105,6 +108,12 @@
         .toolbar { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
         .toolbar > input { flex: 1 1 220px; }
         .toolbar > select { width:auto; flex:0 1 270px; min-width:180px; }
+        .chapter-inventory-header { min-width:0; margin-bottom:8px; }
+        .chapter-inventory-summary-row { display:flex; align-items:center; justify-content:space-between; gap:14px; min-width:0; margin-bottom:12px; }
+        .chapter-inventory-summary-row #libraryChapterSummary { flex:1 1 auto; min-width:0; margin:0; }
+        .chapter-inventory-controls { flex:0 0 min(48%,385px); display:grid; grid-template-columns:minmax(0,1fr) minmax(112px,.58fr); gap:9px; align-items:center; }
+        .chapter-inventory-controls > select { width:100%; min-width:0; max-width:100%; }
+        @media (max-width:760px) { .chapter-inventory-summary-row { flex-wrap:wrap; } .chapter-inventory-controls { flex:1 1 100%; } }
         .notice { padding: 11px 13px; border: 1px solid var(--border); background: #111923; color: #bccad9; border-radius: 9px; margin: 10px 0 15px; }
         .notice.warn { border-color: #64502b; background: #211b10; color: #f6d48c; }
         .notice.good { border-color: #245744; background: #102119; color: #9ae8c0; }
@@ -202,11 +211,50 @@
             .balanced-filter-toolbar > select:is(#qcSeriesFilter, #issueSeriesFilter) { flex:1 1 200px; }
         }
 
+        .history-filter-toolbar { display:grid; grid-template-columns:minmax(185px, 1.65fr) minmax(145px, .95fr) minmax(148px, .85fr) minmax(125px, .72fr); gap:9px; align-items:center; }
+        .history-filter-toolbar > input, .history-filter-toolbar > select { width:100%; min-width:0; min-height:42px; }
+        .history-range-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px 14px; margin:12px 0 4px; }
+        .history-date-field { display:flex; align-items:center; gap:7px; min-width:0; }
+        .history-date-input-wrap { position:relative; width:202px; min-width:0; }
+        .history-date-input-wrap input { width:100%; }
+        .history-date-placeholder { display:none; position:absolute; left:10px; right:35px; top:50%; transform:translateY(-50%); overflow:hidden; white-space:nowrap; pointer-events:none; color:var(--muted); font-size:13px; }
+        .history-date-input-wrap.is-empty:not(:focus-within) input { color:transparent; -webkit-text-fill-color:transparent; }
+        .history-date-input-wrap.is-empty:not(:focus-within) .history-date-placeholder { display:block; }
+        .history-date-field[hidden], .history-timezone-note[hidden] { display:none !important; }
+        .history-range-toolbar #historyDateMode { width:132px; min-width:120px; min-height:42px; }
+        .history-date-field label { margin:0; white-space:nowrap; }
+        .history-date-field input { min-width:0; font-size:13px; min-height:42px; padding:8px; }
+        .history-range-toolbar > select { width:143px; min-width:125px; min-height:42px; }
+
+        #history .history-source-column { white-space:nowrap; min-width:108px; overflow-wrap:normal; }
+
+        #history button.history-link { display:inline; max-width:100%; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; color:var(--accent); font:inherit; text-align:left; line-height:inherit; overflow-wrap:anywhere; cursor:pointer; }
+        #history button.history-link:hover { text-decoration:underline; filter:none; }
+        #history button.history-link:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+        #history .history-series-link { font-weight:750 !important; }
+        #history .history-file-link { font-size:12px !important; }
+
+        .history-timezone-note { margin:0 0 11px; font-size:12px; color:var(--muted); }
+        @media (max-width:730px) {
+            .history-filter-toolbar { grid-template-columns:repeat(2,minmax(0,1fr)); }
+            .history-date-field { flex:1 1 230px; }
+            .history-date-input-wrap { flex:1 1 auto; width:auto; }
+        }
+        @media (max-width:600px) {
+            .history-date-field { flex:1 1 100%; }
+            .history-range-toolbar > select { flex:1 1 0; min-width:0; }
+        }
+        @media (max-width:480px) {
+            .history-filter-toolbar { grid-template-columns:1fr; }
+        }
+
         .queue-toolbar-standard { display:grid; grid-template-columns:minmax(0,1fr) minmax(190px,250px) minmax(145px,175px); align-items:center; gap:9px; margin:12px 0; }
         .queue-toolbar-standard > input[type=search],
         .queue-toolbar-standard > select { width:100%; min-width:0; min-height:42px; flex:unset; }
 
         .queue-actions { display:flex; align-items:center; gap:9px; flex-wrap:wrap; border-top:1px solid var(--border); padding-top:12px; margin-top:8px; }
+        .overview-action-card { appearance:none; font:inherit; color:inherit; text-align:left; cursor:pointer; border:1px solid var(--border); }
+        .overview-action-card:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
         .overview-insight-group + .overview-insight-group { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
         .overview-insight-group h3 { margin:0 0 9px; color:var(--muted); font-size:11px; font-weight:750; letter-spacing:.045em; text-transform:uppercase; }
         .overview-insights-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
@@ -278,6 +326,11 @@
         .design-range-row { display:flex; align-items:center; gap:10px; }
         .design-range-row input { flex:1; min-width:0; }
         .design-range-value { min-width:45px; color:var(--muted); font-size:12px; text-align:right; }
+        .auto-default-range-limits { display:flex; justify-content:space-between; margin-top:3px; color:var(--muted); font-size:11px; }
+        body { min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; }
+        main.shell { flex:1 0 auto; width:100%; }
+        .app-version-footer { width:min(1500px, calc(100% - 48px)); margin:0 auto; padding:15px 0 calc(20px + env(safe-area-inset-bottom)); border-top:1px solid var(--border); color:var(--muted); font-size:12px; text-align:center; }
+        @media (max-width:600px) { .app-version-footer { width:calc(100% - 28px); padding-bottom:calc(14px + env(safe-area-inset-bottom)); } }
         @media (max-width:700px) { .chapter-cover-design-grid, .chapter-cover-design-preview, .chapter-cover-option-row, .cover-source-option-row { grid-template-columns:1fr; } #covers .chapter-cover-option-row, #covers .cover-source-option-row { grid-template-columns:1fr !important; } .cover-source-option-card > .toggle-row { min-height:0; } .chapter-cover-design-preview img { max-height:560px; } }
         .compare-header-controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
         .compare-sync { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:12px; white-space:nowrap; }
@@ -380,8 +433,20 @@
             .matcher-grid, .settings-grid, .schedule-grid { grid-template-columns: 1fr; }
             .mapping-toolbar { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
             .mapping-toolbar > input { grid-column:1 / -1; }
-            .header-inner { align-items: flex-start; flex-direction: column; }
-            .header-status { justify-content: flex-start; }
+            .header-inner { align-items: stretch; flex-direction: column; gap: 9px; }
+
+            .header-status {
+                width: 100%; max-width: 100%; min-width: 0;
+                flex-wrap: nowrap; justify-content: flex-start;
+                overflow-x: auto; overflow-y: hidden;
+                overscroll-behavior-x: contain;
+                -webkit-overflow-scrolling: touch;
+                scroll-snap-type: x proximity;
+                scrollbar-width: thin;
+                padding: 2px 2px 6px;
+            }
+            .header-status > .pill { flex: 0 0 auto; scroll-snap-align: start; }
+
             .work-row { grid-template-columns: minmax(0,1fr); }
             .work-actions { justify-content: flex-start; }
         }
@@ -708,7 +773,7 @@
                 <button class="brand-mark" type="button" onclick="goHome()" title="Home" aria-label="Return to overview">P</button>
                 <div><h1>PanelKeeper</h1><div class="brand-subtitle">Manga Library Manager</div></div>
             </div>
-            <div class="header-status">
+            <div class="header-status" role="group" aria-label="Server and queue status; scroll horizontally to see all statuses" tabindex="0">
                 <span id="serverPill" class="pill"><span class="dot"></span>Checking server…</span>
                 <button id="conflictPill" type="button" class="pill status-link" onclick="activateTab('conflicts')" title="Open chapter conflicts">0 chapter conflicts</button>
                 <button id="issuePill" type="button" class="pill status-link" onclick="activateTab('attention')" title="Open files needing attention">0 files need attention</button>
@@ -728,6 +793,7 @@
             <button class="tab" data-target="conflicts">Conflicts</button>
             <button class="tab" data-target="attention">Attention</button>
             <button class="tab" data-target="recovery">Recovery</button>
+            <button class="tab" data-target="history">History</button>
             <button class="tab" data-target="settings">Settings</button>
         </nav>
 
@@ -768,7 +834,8 @@
                 </div>
                 <div class="overview-insight-group">
                     <h3>Latest QC scan</h3>
-                    <div class="overview-insights-grid overview-insights-grid-3">
+                    <div class="overview-insights-grid overview-insights-grid-4">
+                        <button type="button" class="overview-insight overview-action-card" onclick="activateTab('quality')" title="Open QC findings needing manual repair or review"><strong id="insightQcPendingWork">—</strong><span>Pending repairs / review</span></button>
                         <div class="overview-insight"><strong id="insightQcInvalidArchives">—</strong><span>Invalid CBZ files</span></div>
                         <div class="overview-insight"><strong id="insightQcPolicyFailures">—</strong><span>Failed ComicInfo policy changes</span></div>
                         <div class="overview-insight"><strong id="insightQcRepairsApplied">—</strong><span>Repair actions applied</span></div>
@@ -785,7 +852,7 @@
 
         <section id="conflicts" class="view">
             <div class="card">
-                <div class="section-title"><div><h2>Chapter Conflict Manager</h2><p class="muted">Review incoming CBZ files that match an existing chapter. Compare both versions, choose which copy to keep, or send the pair to Files Needing Attention. Replaced files are preserved in Recovery.</p></div><button class="secondary small-button" onclick="loadConflicts(0)">Refresh</button></div>
+                <div class="section-title queue-heading"><div><h2>Chapter Conflict Manager</h2><p class="muted">Review incoming CBZ files that match an existing chapter. Compare both versions, choose which copy to keep, or send the pair to Files Needing Attention. Replaced files are preserved in Recovery.</p></div><button class="secondary small-button" onclick="loadConflicts(0)">Refresh</button></div>
                 <div class="queue-toolbar queue-toolbar-standard">
                     <input id="conflictSearch" type="search" placeholder="Search text or punctuation · # = one digit (e.g. Chapter ## - )" autocomplete="off">
                     <select id="conflictSeriesFilter"><option value="">All series</option></select>
@@ -807,12 +874,12 @@
 
         <section id="attention" class="view">
             <div class="card">
-                <div class="section-title"><div><h2>Files Needing Attention</h2><p class="muted">Files that could not be processed safely appear here. Correct chapter details, retry processing, dismiss the review record, or move the CBZ to Recovery. Permanent deletion is managed through Recovery, including its optional age-based expiration.</p></div><button class="secondary small-button" onclick="loadIssues(0)">Refresh</button></div>
+                <div class="section-title queue-heading"><div><h2>Files Needing Attention</h2><p class="muted">Files that could not be processed safely appear here. Correct chapter details, retry processing, dismiss the review record, or move the CBZ to Recovery. Permanent deletion is managed through Recovery, including its optional age-based expiration.</p></div><button class="secondary small-button" onclick="loadIssues(0)">Refresh</button></div>
                 <div class="queue-toolbar balanced-filter-toolbar">
                     <input id="issueSearch" type="search" placeholder="Search text or punctuation · # = one digit (e.g. Chapter ## - )" autocomplete="off">
                     <select id="issueSeriesFilter" aria-label="Filter Attention by series"><option value="">All series</option></select>
                     <select id="issueKindFilter" aria-label="Filter Attention by issue type"><option value="">All issue types</option><option value="__jxl__">JXL images</option></select>
-                    <select id="issuePageSize" aria-label="Attention rows per page"><option>25</option><option selected>50</option><option>100</option><option>250</option></select>
+                    <select id="issuePageSize" aria-label="Attention rows per page"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select>
                 </div>
                 <div class="queue-actions">
                     <label><input class="queue-check" type="checkbox" id="issueSelectPage" onchange="toggleIssuePage(this)"> Select this page</label>
@@ -833,8 +900,8 @@
 
         <section id="recovery" class="view">
             <div class="card">
-                <div class="section-title"><div><h2>Recovery</h2><p class="muted">Browse previous chapter versions and files removed during library maintenance or from Attention. Restore downloads to their original source or chapters to the library. Restore items here, delete them permanently, or let the optional Recovery retention setting expire old backups after a pipeline run.</p></div><button class="secondary small-button" onclick="loadRecovery(0)">Refresh</button></div>
-                <div class="queue-toolbar queue-toolbar-standard"><input id="recoverySearch" type="search" placeholder="Search text or punctuation · # = one digit (e.g. Chapter ## - )" autocomplete="off"><select id="recoverySeriesFilter" aria-label="Filter Recovery by series"><option value="">All series</option></select><select id="recoveryPageSize" aria-label="Recovery rows per page"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option><option value="250">250</option></select></div>
+                <div class="section-title queue-heading"><div><h2>Recovery</h2><p class="muted">Browse previous chapter versions and files removed during library maintenance or from Attention. Restore downloads to their original source or chapters to the library. Restore items here, delete them permanently, or let the optional Recovery retention setting expire old backups after a pipeline run.</p></div><button class="secondary small-button" onclick="loadRecovery(0)">Refresh</button></div>
+                <div class="queue-toolbar queue-toolbar-standard"><input id="recoverySearch" type="search" placeholder="Search text or punctuation · # = one digit (e.g. Chapter ## - )" autocomplete="off"><select id="recoverySeriesFilter" aria-label="Filter Recovery by series"><option value="">All series</option></select><select id="recoveryPageSize" aria-label="Recovery rows per page"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select></div>
                 <div class="queue-actions">
                     <label><input class="queue-check" type="checkbox" id="recoverySelectPage" onchange="toggleRecoveryPage(this)"> Select this page</label>
                     <label><input class="queue-check" type="checkbox" id="recoveryAllFiltered"> Apply to all filtered results</label>
@@ -956,6 +1023,7 @@
                     <div class="queue-actions" style="margin:0 0 12px">
                         <button id="fixQcButton" class="good" onclick="processSelected()">Repair Selected Issues</button>
                         <button id="dismissQcBulkButton" class="secondary" onclick="bulkDismissQcIssues()" disabled>Not an Issue for Selected</button>
+                        <button type="button" class="secondary" onclick="activateTab('history',{skipLoad:true});showQcDismissalHistory()">Review Not an Issue decisions</button>
                     </div>
                     <div id="qcSummary" class="muted" style="margin-bottom:9px"></div>
                     <div id="qcResultsRefreshNotice" class="notice warn" style="display:none">QC has finished while this page was open. Your current selections and editing state were left untouched. <button class="secondary small-button" style="margin-left:8px" onclick="refreshQCResults()">Refresh QC Results</button></div>
@@ -1007,7 +1075,7 @@
                             <div class="field"><label for="libraryDeleteRange">Move chapter or range to Recovery</label><input id="libraryDeleteRange" type="text" placeholder="17.1 or 12-20"><button class="danger small-button" onclick="deleteLibraryChapterRange()">Remove Chapter(s)</button><div class="field-help">Moves matching CBZ files to Recovery; it does not permanently delete them. Ranges are inclusive and numeric.</div></div>
                         </div>
                         <div class="field"><label for="libraryNotes">Manga notes</label><textarea id="libraryNotes" rows="2" placeholder="Optional notes, release status, source details…"></textarea><button class="secondary small-button" onclick="saveLibraryNotes()">Save Notes</button></div>
-                        <div class="section-title"><div><h3 style="margin:0">Chapter Inventory</h3><p class="muted" id="libraryChapterSummary">Loading chapters…</p></div><div class="toolbar"><select id="libraryChapterKindFilter" aria-label="Filter chapter inventory"><option value="all">All CBZ files</option><option value="chapters">Regular chapters</option><option value="specials">Specials</option><option value="volume-files">Whole-volume files</option><option value="volume-chapters">Volume-assigned chapters</option><option value="unparsed">Unparsed filenames</option><option value="duplicates">Duplicate chapter IDs</option></select><select id="libraryChapterPageSize" aria-label="Chapters per page"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select></div></div>
+                        <div class="section-title chapter-inventory-header"><h3 style="margin:0">Chapter Inventory</h3></div><div class="chapter-inventory-summary-row"><p class="muted" id="libraryChapterSummary">Loading chapters…</p><div class="chapter-inventory-controls"><select id="libraryChapterKindFilter" aria-label="Filter chapter inventory"><option value="all">All CBZ files</option><option value="chapters">Regular chapters</option><option value="specials">Specials</option><option value="volume-files">Whole-volume files</option><option value="volume-chapters">Volume-assigned chapters</option><option value="unparsed">Unparsed filenames</option><option value="duplicates">Duplicate chapter IDs</option></select><select id="libraryChapterPageSize" aria-label="Chapters per page"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select></div></div>
                         <div class="pagination" style="margin:8px 0 14px"><span id="libraryChapterPageSummaryTop" class="muted"></span><div class="right"><button class="secondary small-button" id="libraryChapterPrevTop" onclick="changeLibraryChapterPage(-1)">Previous</button><div id="libraryChapterPageNumbersTop" class="page-number-list" aria-label="Chapter inventory pages (top)"></div><label class="page-jump" for="libraryChapterPageJumpTop">Go to <input id="libraryChapterPageJumpTop" type="number" min="1" value="1" aria-label="Chapter inventory page (top)"><span id="libraryChapterPageCountTop">/ 1</span><button class="secondary small-button" onclick="jumpLibraryChapterPage('top')">Go</button></label><button class="secondary small-button" id="libraryChapterNextTop" onclick="changeLibraryChapterPage(1)">Next</button></div></div>
                         <div id="libraryChapterList" class="library-chapter-list"><div class="empty">Select a manga to view its chapters.</div></div>
                         <div class="pagination"><span id="libraryChapterPageSummary" class="muted"></span><div class="right"><button class="secondary small-button" id="libraryChapterPrev" onclick="changeLibraryChapterPage(-1)">Previous</button><div id="libraryChapterPageNumbers" class="page-number-list" aria-label="Chapter inventory pages"></div><label class="page-jump" for="libraryChapterPageJump">Go to <input id="libraryChapterPageJump" type="number" min="1" value="1" aria-label="Chapter inventory page"><span id="libraryChapterPageCount">/ 1</span><button class="secondary small-button" onclick="jumpLibraryChapterPage()">Go</button></label><button class="secondary small-button" id="libraryChapterNext" onclick="changeLibraryChapterPage(1)">Next</button></div></div>
@@ -1065,7 +1133,7 @@
                 <div class="cover-source-action-row" style="margin-top:12px"><label class="toggle-row" for="kavitaOverwriteExistingCover" style="margin:0;max-width:560px"><input id="kavitaOverwriteExistingCover" type="checkbox"><span><strong>Overwrite the existing downloaded Kavita cover</strong><span class="field-help" style="display:block">Leave unchecked to keep the current file. Check this after reviewing the live preview when Kavita has a different image.</span></span></label><button id="kavitaDownloadCoverButton" class="secondary" type="button" onclick="downloadKavitaMainCover()" disabled>Download / Refresh Local Cover</button><span id="kavitaDownloadCoverStatus" class="field-help" aria-live="polite"></span></div>
             </div>
             <div class="card" id="coverBulkPanel">
-                <div class="section-title"><div><h2>Kavita Auto Cover Management</h2><p class="muted">Manage automatic cover retrieval for mangas. This is optional and requires a connected Kavita library.</p></div><span id="coverBulkSelectedCount" class="tag">0 selected</span></div>
+                <div class="section-title"><div><h2>Kavita Auto Cover Management</h2><p class="muted">Manage automatic cover retrieval for mangas. This is optional and requires a connected Kavita library.</p></div><div class="toolbar"><button type="button" class="secondary small-button" onclick="openKavitaAutoCoverDefaultsModal()">Auto Cover Settings</button><span id="coverBulkSelectedCount" class="tag">0 selected</span></div></div>
                 <p class="field-help">Use this only with a connected Kavita library. It applies Kavita Auto Cover settings to selected manga in a background batch. Local cover selection and insertion above do not use this feature.</p>
                 <div class="settings-grid">
                     <div class="field"><label for="coverBulkSearch">Find manga</label><input id="coverBulkSearch" type="search" placeholder="Filter manga to select…" autocomplete="off"><div id="coverBulkSummary" class="field-help">Select manga individually or select all currently filtered results.</div></div>
@@ -1129,7 +1197,7 @@
                     <div class="field"><label for="comicInfoArchiveSelect">Preview / edit chapter CBZ</label><select id="comicInfoArchiveSelect"><option value="">Choose a manga first</option></select><div class="field-help">Includes chapters in nested folders such as Specials. Change this selection to preview a different chapter.</div></div>
                 </div>
                 <div id="comicInfoChapterContext" class="notice" style="display:none" aria-live="polite"></div>
-                <div class="field" style="margin-top:12px"><label for="comicInfoOneTimePolicy">Apply a policy to this manga once</label><div class="toolbar" style="align-items:stretch"><select id="comicInfoOneTimePolicy" style="width:auto;min-width:190px;max-width:100%"><option value="leave">Leave alone</option><option value="update">Update</option><option value="remove">Remove</option><option value="replace">Replace</option><option value="upgrade">Upgrade</option></select><button type="button" class="secondary" onclick="applyComicInfoPolicyToSeries()">Apply selected ComicInfo policy to this manga (including Specials)</button></div><div class="field-help">Runs once for the selected manga. Does not change the saved library-wide policy or create a permanent manga-specific policy.</div><div id="comicInfoApplyStatus" class="field-help" aria-live="polite"></div></div>
+                <details class="optional-integration-details" style="margin-top:12px"><summary><strong>Apply a policy to this manga once</strong> <span class="muted">(optional)</span></summary><div class="field" style="margin-top:12px"><label for="comicInfoOneTimePolicy">One-time policy</label><div class="toolbar" style="align-items:stretch"><select id="comicInfoOneTimePolicy" style="width:auto;min-width:190px;max-width:100%"><option value="leave">Leave alone</option><option value="update">Update</option><option value="remove">Remove</option><option value="replace">Replace</option><option value="upgrade">Upgrade</option></select><button type="button" class="secondary" onclick="applyComicInfoPolicyToSeries()">Apply selected ComicInfo policy to this manga (including Specials)</button></div><div class="field-help">Runs once for the selected manga. Does not change the saved library-wide policy or create a permanent manga-specific policy.</div><div id="comicInfoApplyStatus" class="field-help" aria-live="polite"></div></div></details>
             </div>
 
             <div class="card">
@@ -1159,6 +1227,39 @@
                 <div class="field" style="margin-top:12px"><label for="comicInfoArchiveEditor">Selected CBZ ComicInfo.xml</label><textarea id="comicInfoArchiveEditor" rows="18" spellcheck="false" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace" placeholder="Choose a manga and chapter above, then load its XML. If the archive has no ComicInfo.xml, PanelKeeper loads a starter document."></textarea></div>
                 <div class="field-help">Pull Kavita + Chapter Info fills available series metadata and derives Number, Title, Volume, and Special Format from the selected chapter. Existing non-empty XML values are preserved unless they are chapter-identifying fields that can be parsed from the filename.</div>
                 <div id="comicInfoArchiveStatus" class="field-help" aria-live="polite"></div>
+            </div>
+        </section>
+
+        <section id="history" class="view">
+            <div class="card">
+                <div class="section-title"><div><h2>History</h2><p class="muted">Review pipeline and QC runs, file changes, Attention and Conflict decisions, Recovery activity, and settings or metadata changes.</p></div><button class="secondary" onclick="loadHistory()">Refresh</button></div>
+                <div class="history-filter-toolbar">
+                    <input type="search" id="historySearch" placeholder="Find manga, chapter, or file…" autocomplete="off" oninput="historyFiltersChanged()">
+                    <input type="search" id="historySeries" placeholder="Filter by series" autocomplete="off" oninput="historyFiltersChanged()">
+                    <select id="historyCategory" aria-label="History action type" onchange="historyFiltersChanged()">
+                        <option value="">All activities</option>
+                        <option value="pipeline">Processing</option><option value="qc">QC</option><option value="conflict">Conflicts</option><option value="settings">Settings</option>
+                        <option value="attention">Attention</option><option value="recovery">Recovery</option><option value="rename">Renaming</option>
+                        <option value="image">Image conversion</option><option value="metadata">Metadata</option>
+                        <option value="cover">Covers</option><option value="integration">Integrations</option><option value="edit">Page editing</option>
+                    </select>
+                    <select id="historyOrigin" aria-label="History action source" onchange="historyFiltersChanged()">
+                        <option value="">All sources</option><option value="automatic">Automatic</option>
+                        <option value="manual">Manual</option><option value="system">System</option>
+                    </select>
+                </div>
+                <div class="history-range-toolbar">
+                    <select id="historyDateMode" aria-label="History date filter" autocomplete="off" onchange="historyDateModeChanged()"><option value="">All dates</option><option value="custom">Date range</option></select>
+                    <div class="history-date-field" id="historyFromField" hidden><label for="historyDateFrom">From</label><span class="history-date-input-wrap is-empty" id="historyFromWrap"><input id="historyDateFrom" type="datetime-local" step="60" value="" autocomplete="off" aria-label="History from date and time" oninput="historyDateValueChanged()" onchange="historyDateValueChanged()"><span class="history-date-placeholder" aria-hidden="true">Select date and time</span></span></div>
+                    <div class="history-date-field" id="historyToField" hidden><label for="historyDateTo">To</label><span class="history-date-input-wrap is-empty" id="historyToWrap"><input id="historyDateTo" type="datetime-local" step="60" value="" autocomplete="off" aria-label="History to date and time" oninput="historyDateValueChanged()" onchange="historyDateValueChanged()"><span class="history-date-placeholder" aria-hidden="true">Select date and time</span></span></div>
+                    <select id="historyStatus" aria-label="History result" onchange="historyFiltersChanged()"><option value="">All results</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="stopped">Stopped</option><option value="started">Started</option></select>
+                    <select id="historyPageSize" aria-label="History entries per page" onchange="historyPage=0;loadHistory()"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select>
+                </div>
+                <div class="history-timezone-note" id="historyTimeZoneNote" hidden><span id="historyTimezoneLabel">Dates and times use the configured schedule time zone</span></div>
+                <div class="toolbar" style="justify-content:flex-end;margin:0 0 10px"><button type="button" class="secondary small-button" onclick="showQcDismissalHistory()">Not an Issue decisions</button></div>
+                <div id="historySummary" class="muted" aria-live="polite" style="margin:0 0 12px">Loading history…</div>
+                <div class="table-wrap"><table><thead><tr><th style="min-width:165px">When</th><th>Activity</th><th>Series / file</th><th class="history-source-column">Source</th><th>Recovery</th></tr></thead><tbody id="historyRows"><tr><td colspan="5">Loading history…</td></tr></tbody></table></div>
+                <div class="pagination"><span id="historyPageSummary" class="muted"></span><div class="right"><button class="secondary small-button" id="historyPrev" onclick="historyChangePage(-1)">Previous</button><span class="muted" id="historyPageCount">Page 1 of 1</span><button class="secondary small-button" id="historyNext" onclick="historyChangePage(1)">Next</button></div></div>
             </div>
         </section>
 
@@ -1218,23 +1319,47 @@
                     <div class="field"><label for="kavitaApiKey">Kavita Auth Key</label><input id="kavitaApiKey" type="password" autocomplete="new-password" placeholder="Paste an Auth Key; blank keeps the saved key"><div class="field-help">Create an Auth Key in Kavita under User Settings → Manage Auth Keys. It is stored in PanelKeeper's server-side settings database and is never returned to the browser. </div></div>
                 </div>
                 <div class="toolbar"><button id="kavitaSaveConnectionButton" type="button" onclick="saveKavitaConnection()">Test &amp; Save Kavita Connection</button><span id="kavitaConnectionStatus" class="muted" aria-live="polite">Kavita connection has not been checked.</span></div>
+                <div class="toggle-row" style="margin-top:14px"><input id="kavitaRescanOnChanges" type="checkbox" onchange="saveKavitaRescanPreference()"><div><label for="kavitaRescanOnChanges">Request a Kavita series rescan after library changes</label><div class="field-help">Optional. Requests are grouped per manga after successful changes without requiring another pipeline or full QC run.</div></div></div>
+                <div class="settings-grid" style="margin-top:10px" id="kavitaRescanCategories">
+                    <div class="field"><div class="toggle-row"><input id="kavitaRescanEdits" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanEdits')"><div><label for="kavitaRescanEdits">Chapter edits</label><div class="field-help">Page changes, renames, metadata edits, conversions, and replacements.</div></div></div></div>
+                    <div class="field"><div class="toggle-row"><input id="kavitaRescanCovers" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanCovers')"><div><label for="kavitaRescanCovers">Cover changes</label><div class="field-help">Generated, applied, removed, or replaced covers.</div></div></div></div>
+                    <div class="field"><div class="toggle-row"><input id="kavitaRescanImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanImports')"><div><label for="kavitaRescanImports">Chapter imports</label><div class="field-help">Request a series scan after an imported chapter is added to the library. Useful when Kavita's folder watching is disabled.</div></div></div></div>
+                </div>
+                <div id="kavitaRescanStatus" class="field-help" aria-live="polite"></div>
             </div>
 
             <div class="card">
                 <h2 style="margin-bottom:14px">Processing & Storage</h2>
                 <div class="settings-grid">
+                    <div class="field"><div class="toggle-row"><input id="automaticFullQCEnabled" type="checkbox"><div><label for="automaticFullQCEnabled">Enable Full QC library scanning</label><div class="field-help">Scans the library and reports issues; never applies repairs.</div></div></div></div>
+                    <div class="field"><div class="toggle-row"><input id="recoveryAutoExpire" type="checkbox" onchange="syncRecoveryRetentionControls()"><div><label for="recoveryAutoExpire">Automatically expire Recovery backups</label><div class="field-help">Removes expired Recovery copies after a successful pipeline run.</div></div></div></div>
+                    <div class="field"><label for="autoQCIntervalHours">Full QC scan interval (hours)</label><input id="autoQCIntervalHours" type="number" min="1" max="720" step="1"><div class="field-help">Default: 168 hours (weekly).</div></div>
+                    <div class="field"><label for="backupRetentionDays">Recovery retention (days)</label><input id="backupRetentionDays" type="number" min="1" max="365" step="1"><div class="field-help">Default: 14 days. Used only when expiration is enabled.</div></div>
                     <div class="field"><label for="minimumFileAgeSeconds">Wait after a download changes (seconds)</label><input id="minimumFileAgeSeconds" type="number" min="0" max="3600" step="15"><div class="field-help">Avoids processing a CBZ while a downloader is still writing it. Set to 0 to disable the safety delay.</div></div>
-                    <div class="field"><div class="toggle-row"><input id="automaticFullQCEnabled" type="checkbox"><div><label for="automaticFullQCEnabled">Enable Full QC library scanning</label><div class="field-help">Independent of the download pipeline. Full QC only scans and reports issues; it never repairs, renames, moves, or edits files. You can repair findings manually or mark them Not an Issue.</div></div></div></div>
-                    <div class="field"><label for="autoQCIntervalHours">Full QC scan interval (hours)</label><input id="autoQCIntervalHours" type="number" min="1" max="720" step="1"><div class="field-help">Default: 168 hours (weekly). This schedule is separate from the post-pipeline Automatic QC settings in the QC Scanner tab.</div></div>
-                    <div class="field"><div class="toggle-row"><input id="recoveryAutoExpire" type="checkbox" onchange="syncRecoveryRetentionControls()"><div><label for="recoveryAutoExpire">Automatically expire Recovery backups</label><div class="field-help">Eligible Recovery copies are permanently removed after a successful pipeline run. Turn this off to keep them until manually deleted or restored.</div></div></div></div>
-                    <div class="field"><label for="backupRetentionDays">Recovery retention (days)</label><input id="backupRetentionDays" type="number" min="1" max="365" step="1"><div class="field-help">Default: 14 days. This limit is only used when automatic expiration is enabled.</div></div>
                     <div class="field"><label for="logRetention">Database log entries to keep</label><input id="logRetention" type="number" min="500" max="50000" step="500"><div class="field-help">Old log rows are pruned automatically.</div></div>
                     <div class="field"><label for="logFileMaxMB">Log file size limit (MB)</label><input id="logFileMaxMB" type="number" min="1" max="25" step="1"><div class="field-help">The text log rotates to one backup when it reaches this size.</div></div>
                 </div>
+                <div class="field" style="margin-top:12px">
+                    <label>QC file cache</label>
+                    <div class="field-help">Reset cached inspections so the next Full QC scan checks every CBZ again. Existing findings, Not an Issue decisions and History are preserved.</div>
+                    <div class="toolbar" style="margin-top:9px"><button type="button" class="secondary" id="resetQcCacheButton" onclick="resetQcCache()">Reset QC File Cache</button><span id="resetQcCacheStatus" class="muted" aria-live="polite"></span></div>
+                </div>
                 <div class="toolbar"><button onclick="saveProcessingSettings()">Save Processing Settings</button><span id="processingStatus" class="muted" aria-live="polite"></span></div>
+            </div>
+            <div class="card">
+                <h2 style="margin-bottom:8px">History</h2>
+                <p class="field-help" style="margin-bottom:14px">History records processing and QC runs, file operations, review decisions, and configuration changes. These records have their own retention settings, independent of Recovery backups and the rolling system log.</p>
+                <div class="settings-grid">
+                    <div class="field"><div class="toggle-row"><input id="historyAutoPrune" type="checkbox" onchange="syncHistoryRetentionControls()"><div><label for="historyAutoPrune">Automatically prune History</label><div class="field-help">Off by default. Recovery retention is separate.</div></div></div></div>
+                    <div class="field"><label for="historyRetentionDays">History retention (days)</label><input id="historyRetentionDays" type="number" min="1" max="3650" step="1"><div class="field-help">Default: 365 days if pruning is enabled. History is retained indefinitely when off.</div></div>
+                </div>
+                <div class="toolbar"><button type="button" onclick="saveHistorySettings()">Save History Settings</button><span id="historySettingsStatus" class="muted" aria-live="polite"></span></div>
             </div>
         </section>
     </main>
+    <footer class="app-version-footer" aria-label="Installed PanelKeeper version">
+        PanelKeeper · Version <span id="appVersion" aria-live="polite">Checking…</span>
+    </footer>
 
     <button id="backToTop" class="back-to-top" type="button" title="Back to top" aria-label="Back to top">↑</button>
 
@@ -1293,6 +1418,26 @@
                 <span id="archiveEditorCount" class="muted">0 pages</span>
                 <div class="toolbar"><button id="archiveEditorLoadMore" class="secondary small-button" onclick="loadMoreArchiveEditorPages()" style="display:none">Load More Pages</button><button class="secondary small-button" onclick="closeArchiveEditor()">Close Viewer</button></div>
             </div>
+        </div>
+    </div>
+
+    <div id="kavitaAutoCoverDefaultsModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="kavitaAutoCoverDefaultsHeading">
+        <div class="modal-content" style="width:min(780px,96vw);max-height:90dvh">
+            <div class="section-title"><div><h2 id="kavitaAutoCoverDefaultsHeading">Kavita Auto Cover Settings</h2><p class="muted">Set the default design for manga without an existing enabled chapter-cover design. Existing manga designs are preserved unless you explicitly apply these settings to selected manga.</p></div></div>
+            <div class="settings-grid">
+                <div class="field"><label for="autoDefaultTemplate">Chapter text template</label><input id="autoDefaultTemplate" maxlength="120" type="text" placeholder="Chapter {number}"><div class="field-help">Supported: {number}, {chapter}, {title}, {volume}, {series}</div></div>
+                <div class="field"><label for="autoDefaultPosition">Text position</label><select id="autoDefaultPosition"><option value="top-left">Top left</option><option value="top-center">Top center</option><option value="top-right">Top right</option><option value="middle-left">Middle left</option><option value="center">Center</option><option value="middle-right">Middle right</option><option value="bottom-left">Bottom left</option><option value="bottom-center">Bottom center</option><option value="bottom-right">Bottom right</option></select></div>
+                <div class="field"><label for="autoDefaultFontSize">Text size (% of image width)</label><div class="design-range-row"><input id="autoDefaultFontSize" type="range" min="2.5" max="14" step="0.5" value="10" oninput="updateAutoCoverDefaultRangeLabels()" aria-describedby="autoDefaultFontSizeLimits"><output id="autoDefaultFontSizeValue" for="autoDefaultFontSize" class="design-range-value">10%</output></div><div id="autoDefaultFontSizeLimits" class="auto-default-range-limits"><span>2.5%</span><span>14%</span></div></div>
+                <div class="field"><label for="autoDefaultOutlineWidth">Outline width</label><div class="design-range-row"><input id="autoDefaultOutlineWidth" type="range" min="0" max="10" step="0.5" value="3" oninput="updateAutoCoverDefaultRangeLabels()" aria-describedby="autoDefaultOutlineWidthLimits"><output id="autoDefaultOutlineWidthValue" for="autoDefaultOutlineWidth" class="design-range-value">3</output></div><div id="autoDefaultOutlineWidthLimits" class="auto-default-range-limits"><span>0</span><span>10</span></div></div>
+                <div class="field"><label for="autoDefaultTextColor">Text color</label><input id="autoDefaultTextColor" type="color"></div>
+                <div class="field"><label for="autoDefaultOutlineColor">Outline color</label><input id="autoDefaultOutlineColor" type="color"></div>
+                <div class="field"><label for="autoDefaultPanelColor">Panel color</label><input id="autoDefaultPanelColor" type="color"></div>
+                <div class="field"><label for="autoDefaultPanelOpacity">Panel opacity (%)</label><div class="design-range-row"><input id="autoDefaultPanelOpacity" type="range" min="0" max="95" step="1" value="35" oninput="updateAutoCoverDefaultRangeLabels()" aria-describedby="autoDefaultPanelOpacityLimits"><output id="autoDefaultPanelOpacityValue" for="autoDefaultPanelOpacity" class="design-range-value">35%</output></div><div id="autoDefaultPanelOpacityLimits" class="auto-default-range-limits"><span>0%</span><span>95%</span></div></div>
+            </div>
+            <div class="toggle-row" style="margin-top:12px"><input id="autoDefaultPanelEnabled" type="checkbox"><div><label for="autoDefaultPanelEnabled">Show a shaded panel behind the text</label></div></div>
+            <div class="toggle-row" style="margin-top:12px"><input id="autoDefaultApplySelected" type="checkbox"><div><label for="autoDefaultApplySelected">Also apply to selected Auto Cover manga</label><div class="field-help">Optional. Queues chapter-cover regeneration for selected manga that already have Auto Cover enabled. Does not enable Auto Cover for other manga.</div></div></div>
+            <div id="autoDefaultSettingsStatus" class="field-help" aria-live="polite" style="margin-top:12px"></div>
+            <div class="modal-actions"><button class="secondary" type="button" onclick="closeKavitaAutoCoverDefaultsModal()">Cancel</button><button id="autoDefaultSaveButton" type="button" onclick="saveKavitaAutoCoverDefaultsModal()">Save Settings</button></div>
         </div>
     </div>
 
@@ -1525,7 +1670,8 @@
                 if (target === 'library') loadLibraryCatalog();
                 if (target === 'covers') loadCoverSeries();
                 if (target === 'comicinfo') loadComicInfoTab();
-                if (target === 'settings') loadSettings();
+                if (target === 'history') loadHistory();
+                if (target === 'settings') { loadSettings(); loadAppVersion(); }
             }
             window.scrollTo({ top: 0, behavior: 'auto' });
         }
@@ -1535,6 +1681,8 @@
         async function updateHealth() {
             try {
                 const [health, overview, qc] = await Promise.all([api('/api/health'), api('/api/overview'), api('/api/qc/status')]);
+                $('appVersion').textContent = typeof health.version === 'string' && health.version.trim()
+                    ? health.version.trim().replace(/^v(?=\d)/i, '') : 'Unavailable';
                 $('serverPill').className = health.running ? 'pill warn' : 'pill good';
                 $('serverPill').innerHTML = health.running
                     ? '<span class="dot"></span>Pipeline running'
@@ -1635,6 +1783,7 @@
             $('insightQcInvalidArchives').textContent = Number(summary.invalidCbz || summary.archives || 0).toLocaleString();
             $('insightQcPolicyFailures').textContent = Number(summary.policyFailures || 0).toLocaleString();
             $('insightQcRepairsApplied').textContent = Number(progress.repaired || 0).toLocaleString();
+            $('insightQcPendingWork').textContent = Number(summary.total || 0).toLocaleString();
             if (!job || job.status === 'not_run') {
                 $('overviewQcRunFreshness').textContent = 'No QC scan has been recorded. Card totals include unresolved QC and Files Needing Attention items.';
                 const outstanding = Number(summary.total || 0);
@@ -1656,6 +1805,191 @@
 
         async function refreshOverview() {
             await Promise.allSettled([updateHealth(), loadLogs()]);
+        }
+
+        let historyTimeZone = '';
+        let historyPage = 0;
+        let historyTotalPages = 1;
+        let historyRequestToken = 0;
+        let historyFilterTimer = null;
+        function updateHistoryDatePlaceholders() {
+            $('historyFromWrap').classList.toggle('is-empty', !$('historyDateFrom').value);
+            $('historyToWrap').classList.toggle('is-empty', !$('historyDateTo').value);
+        }
+        function historyDateValueChanged() {
+            updateHistoryDatePlaceholders();
+            historyFiltersChanged();
+        }
+        function historyDateModeChanged(skipRefresh = false) {
+            const active = $('historyDateMode').value === 'custom';
+            $('historyFromField').hidden = !active;
+            $('historyToField').hidden = !active;
+            $('historyTimeZoneNote').hidden = !active;
+
+            $('historyDateFrom').value = '';
+            $('historyDateTo').value = '';
+            updateHistoryDatePlaceholders();
+            if (!skipRefresh) historyFiltersChanged();
+        }
+        function historyFiltersChanged() {
+            historyPage = 0;
+            clearTimeout(historyFilterTimer);
+            historyFilterTimer = setTimeout(() => loadHistory(), 220);
+        }
+        function historyChangePage(offset) {
+            const next = Math.max(0, Math.min(historyTotalPages - 1, historyPage + offset));
+            if (next !== historyPage) { historyPage = next; loadHistory(); }
+        }
+        function openHistoryRecovery(fileName) {
+            activateTab('recovery', { skipLoad: true });
+            loadRecoveryFilters();
+            if (fileName && $('recoverySearch')) {
+                $('recoverySearch').value = fileName;
+                loadRecovery(0);
+            }
+        }
+
+        async function openHistorySeries(item) {
+            const name = String(item?.series || '').trim();
+            if (!name || !item?.series_link) return;
+            try {
+                const catalog = await api('/api/library/series');
+                const rows = catalog.series || [];
+                const matching = rows.find(entry => entry.series === name)
+                    || rows.find(entry => entry.series.toLocaleLowerCase() === name.toLocaleLowerCase());
+                if (!matching) { await notifyDialog(`The manga ${name} is no longer in Library Manager.`, 'History'); return; }
+                librarySeriesRows = rows;
+                $('librarySearch').value = '';
+                $('libraryStatusFilter').value = '';
+                activateTab('library', { skipLoad: true });
+                await selectLibrarySeries(matching.series);
+            } catch (error) { await notifyDialog(`Could not open manga: ${error.message}`, 'History'); }
+        }
+        async function openHistoryFile(item) {
+            if (!item?.file_link) return;
+            const file = String(item.file_path || '').replace(/\\/g, '/').split('/').pop();
+            switch (item.file_link) {
+                case 'library':
+                    await openArchiveEditor('library', item.file_path, { series: item.series || '' });
+                    break;
+                case 'recovery':
+                    openHistoryRecovery(file);
+                    break;
+                case 'conflict':
+                    activateTab('conflicts', { skipLoad: true });
+                    $('conflictSearch').value = file;
+                    $('conflictSeriesFilter').value = '';
+                    await loadConflictFilters();
+                    await loadConflicts(0);
+                    break;
+                case 'attention':
+                    activateTab('attention', { skipLoad: true });
+                    $('issueSearch').value = file;
+                    $('issueSeriesFilter').value = '';
+                    $('issueKindFilter').value = '';
+                    await loadIssueFilters();
+                    await loadIssues(0);
+                    break;
+            }
+        }
+
+        function historyScanDetails(details) {
+            if (!details || typeof details !== 'object' || !Object.keys(details).length) return '';
+            const titles = {
+                workflow: 'Workflow', mode: 'Mode', runId: 'Scan ID', startedAt: 'Started (UTC)',
+                finishedAt: 'Finished (UTC)', duration: 'Elapsed time', filesVisited: 'Files visited',
+                cache: 'Cache status', cacheHits: 'Cache hits', filesRechecked: 'Files rechecked',
+                currentFilesWithFindings: 'Files with current findings', repairs: 'Repairs',
+                directoryErrors: 'Directory errors', resumed: 'Resumed after interruption',
+                candidateFiles: 'Queued candidate files', filesWithFindings: 'Files with findings',
+                cachedFindingsReviewed: 'Cached findings reviewed',
+                cachedFindingsSelected: 'Cached findings selected',
+                reviewItemsRouted: 'Review items routed', conflictsQueued: 'New conflicts queued',
+                conflictsQueuedByPipeline: 'Conflicts from incoming processing',
+                conflictsQueuedByAutomaticQc: 'Conflicts from Automatic QC', existingConflictsEncountered: 'Existing conflicts encountered',
+                duplicateCopiesArchived: 'Duplicate copies archived',
+                duplicateGroupsForReview: 'Duplicate groups for review', result: 'Result', error: 'Error'
+            };
+            const lines = Object.entries(details).filter(([key]) => Object.hasOwn(titles, key))
+                .map(([key, value]) => `<div><span class="muted">${escapeHTML(titles[key].replace(' (UTC)', ''))}:</span> ${escapeHTML(['startedAt', 'finishedAt'].includes(key) ? prettyTimestamp(value, historyTimeZone) : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value))}</div>`);
+            return lines.length ? `<details style="margin-top:8px"><summary style="cursor:pointer;color:var(--accent)">Scan details</summary><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px 16px;margin-top:8px;font-size:12px">${lines.join('')}</div></details>` : '';
+        }
+        function showQcDismissalHistory() {
+            $('historyCategory').value = 'qc';
+            $('historySearch').value = 'Not an Issue';
+            historyPage = 0;
+            return loadHistory();
+        }
+        async function undoQcHistoryDismissal(historyId) {
+            const approved = await confirmDialog('Undo the active Not an Issue decision(s) for this file? The findings will appear in QC again without changing the CBZ.', {
+                title: 'Undo Not an Issue', confirmText: 'Undo decision'
+            });
+            if (!approved) return;
+            try {
+                const result = await postJSON(`/api/history/${encodeURIComponent(historyId)}/undo-qc`, {});
+                await notifyDialog(`${result.restored} QC finding(s) restored for review. No files were changed.`, 'QC');
+                await loadHistory();
+                await updateHealth();
+            } catch (error) { await notifyDialog(error.message, 'History'); }
+        }
+        async function loadHistory() {
+            const token = ++historyRequestToken;
+            const params = new URLSearchParams({
+                page: String(historyPage), limit: $('historyPageSize').value,
+                search: $('historySearch').value, series: $('historySeries').value,
+                category: $('historyCategory').value, origin: $('historyOrigin').value,
+                status: $('historyStatus').value,
+                dateFrom: $('historyDateMode').value === 'custom' ? $('historyDateFrom').value : '',
+                dateTo: $('historyDateMode').value === 'custom' ? $('historyDateTo').value : ''
+            });
+            try {
+                const result = await api('/api/history?' + params);
+                if (token !== historyRequestToken) return;
+                historyTotalPages = Math.max(1, result.pages || 1);
+                historyPage = result.page;
+                historyTimeZone = result.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+                $('historyTimezoneLabel').textContent = `Dates and times use ${historyTimeZone}`;
+                $('historySummary').textContent = `${Number(result.total || 0).toLocaleString()} recorded event(s)`;
+                $('historyPageSummary').textContent = result.total
+                    ? `Showing ${historyPage * result.limit + 1}–${historyPage * result.limit + result.items.length} of ${result.total}` : '';
+                $('historyPageCount').textContent = `Page ${historyPage + 1} of ${historyTotalPages}`;
+                $('historyPrev').disabled = historyPage <= 0;
+                $('historyNext').disabled = historyPage >= historyTotalPages - 1;
+                $('historyRows').innerHTML = result.items.length ? result.items.map(item => {
+                    const fileName = item.file_path ? item.file_path.replace(/\\/g, '/').split('/').pop() : '';
+                    const when = new Date(item.created_at);
+                    const timestamp = Number.isNaN(when.getTime()) ? item.created_at : prettyTimestamp(when, historyTimeZone);
+                    const recoveryLabel = item.recovery_id ? `#${item.recovery_id}` : '—';
+                    const recovery = item.recovery_id && item.recovery_status === 'available'
+                        ? `<button type="button" class="secondary small-button" data-history-recovery="${escapeHTML(fileName)}" title="Find related item in Recovery">${escapeHTML(recoveryLabel)}</button>`
+                        : escapeHTML(recoveryLabel);
+                    const seriesLabel = item.series_link
+                        ? `<button type="button" class="history-link history-series-link" data-history-series-id="${item.id}" title="Open ${escapeHTML(item.series)} in Library Manager">${escapeHTML(item.series)}</button>`
+                        : `<strong>${escapeHTML(item.series || '—')}</strong>`;
+                    const fileLabel = item.file_link
+                        ? `<button type="button" class="history-link history-file-link" data-history-file-id="${item.id}" title="Open related ${escapeHTML(item.file_link === 'library' ? 'library chapter' : item.file_link + ' item')}">${escapeHTML(fileName)}</button>`
+                        : escapeHTML(fileName || '—');
+                    const undo = item.category === 'qc' && item.action === 'marked_not_an_issue'
+                        ? (item.undo_qc_issues?.length
+                            ? `<div style="margin-top:8px"><button type="button" class="secondary small-button" data-history-undo-qc="${item.id}">Undo Not an Issue (${item.undo_qc_issues.length})</button></div>`
+                            : '') : '';
+                    return `<tr><td><span class="muted">${escapeHTML(timestamp)}</span></td>
+                        <td><strong>${escapeHTML(item.summary)}</strong><div class="work-meta">${escapeHTML(item.category.replace(/_/g,' '))} · ${escapeHTML(item.action.replace(/_/g,' '))} · ${escapeHTML(item.status)}</div>${item.category === 'qc' ? historyScanDetails(item.details) : ''}${undo}</td>
+                        <td>${seriesLabel}<div class="work-meta" title="${escapeHTML(item.file_path || '')}">${fileLabel}</div></td>
+                        <td class="history-source-column">${escapeHTML(item.origin)}</td><td>${recovery}</td></tr>`;
+                }).join('') : '<tr><td colspan="5"><div class="empty">No history matches these filters.</div></td></tr>';
+                const historyById = new Map(result.items.map(item => [String(item.id), item]));
+                $('historyRows').querySelectorAll('[data-history-recovery]').forEach(button =>
+                    button.addEventListener('click', () => openHistoryRecovery(button.dataset.historyRecovery)));
+                $('historyRows').querySelectorAll('[data-history-series-id]').forEach(button =>
+                    button.addEventListener('click', () => openHistorySeries(historyById.get(button.dataset.historySeriesId))));
+                $('historyRows').querySelectorAll('[data-history-file-id]').forEach(button =>
+                    button.addEventListener('click', () => openHistoryFile(historyById.get(button.dataset.historyFileId))));
+                $('historyRows').querySelectorAll('[data-history-undo-qc]').forEach(button =>
+                    button.addEventListener('click', () => undoQcHistoryDismissal(Number(button.dataset.historyUndoQc))));
+            } catch (error) {
+                if (token === historyRequestToken) $('historyRows').innerHTML = `<tr><td colspan="5">${escapeHTML(error.message)}</td></tr>`;
+            }
         }
 
         async function loadLogs() {
@@ -2025,7 +2359,7 @@
                                 <div class="work-meta">Recovery location: <span class="path">${escapeHTML(item.backup_path)}</span></div>
                                 ${item.exists === false ? '<div class="work-meta" style="color:var(--bad)">Recovery file is confirmed missing; you can remove this stale index record.</div>' : item.exists === null ? '<div class="work-meta" style="color:var(--warn)">Recovery storage is unavailable or unverified. Actions are disabled until the path is accessible.</div>' : ''}</div>
                         </div>
-                        <div class="work-actions"><button class="secondary small-button" ${item.exists !== true ? 'disabled' : ''} onclick="openArchiveEditor('recovery', ${item.id})">View / Edit Pages</button><button class="good small-button" ${item.exists !== true ? 'disabled' : ''} onclick="restoreRecovery(${item.id})">Restore Previous Version</button><button class="danger small-button" ${item.exists === null ? 'disabled' : ''} onclick="deleteRecovery(${item.id})">Delete Permanently</button></div>
+                        <div class="work-actions"><button class="secondary small-button" ${item.exists !== true ? 'disabled' : ''} onclick="openArchiveEditor('recovery', ${item.id})">View Pages</button><button class="good small-button" ${item.exists !== true ? 'disabled' : ''} onclick="restoreRecovery(${item.id})">Restore Previous Version</button><button class="danger small-button" ${item.exists === null ? 'disabled' : ''} onclick="deleteRecovery(${item.id})">Delete Permanently</button></div>
                     </article>`).join('') : '<div class="empty">Recovery is empty. Backups remain until restored, permanently deleted, or expired according to the configured retention policy.</div>';
                 $('recoverySelectPage').checked = currentRecoveryRows.some(item => item.exists !== null) && currentRecoveryRows.filter(item => item.exists !== null).every(item => selectedRecoveryIds.has(item.id));
                 $('recoverySelectionSummary').textContent = $('recoveryAllFiltered').checked
@@ -2050,8 +2384,9 @@
         }
 
         function archiveEditorDeleteUrl(entryIndex, state = archiveEditorState) {
-            if (state.kind === 'library') return `/api/library/archive/page?path=${encodeURIComponent(state.filePath)}&entryIndex=${encodeURIComponent(entryIndex)}`;
-            return `/api/${archiveEditorCollection()}/${state.id}/pages/${entryIndex}`;
+            const session = `editSession=${encodeURIComponent(state.editSession || '')}`;
+            if (state.kind === 'library') return `/api/library/archive/page?path=${encodeURIComponent(state.filePath)}&entryIndex=${encodeURIComponent(entryIndex)}&${session}`;
+            return `/api/${archiveEditorCollection()}/${state.id}/pages/${entryIndex}?${session}`;
         }
 
         function archiveEditorTitle(state = archiveEditorState) {
@@ -2072,7 +2407,8 @@
                 busy: false,
                 fileName: '',
                 series: options.series || '',
-                previousOverflow: document.body.style.overflow
+                previousOverflow: document.body.style.overflow,
+                editSession: `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
             };
             $('archiveEditorModal').classList.add('open');
             $('archiveEditorModal').setAttribute('aria-hidden', 'false');
@@ -2080,7 +2416,7 @@
             $('archiveEditorTitle').textContent = archiveEditorTitle();
             $('archiveEditorMeta').textContent = 'Loading archive page list…';
             $('archiveEditorHelp').textContent = kind === 'recovery'
-                ? 'You are editing the archived Recovery copy. Changes here do not alter a restored or current library chapter. The PanelKeeper-managed cover is protected.'
+                ? 'Recovery is read-only. Preview pages here, or restore the CBZ to edit it elsewhere.'
                 : kind === 'library'
                     ? 'You are editing this live library chapter. Page deletion and reordering change the manga file itself. The PanelKeeper-managed cover is protected.'
                     : 'You are editing the CBZ currently waiting in Files Needing Attention. Page deletion and reordering change this file. The PanelKeeper-managed cover is protected.';
@@ -2126,14 +2462,15 @@
             $('archiveEditorMeta').textContent = `${state.series ? `${state.series} · ` : ''}${state.fileName} · ${state.pages.length} image(s) · ${formatBytes(state.archiveSize || 0)}${jxlCount ? ` · ${jxlCount} JXL page(s) require conversion for Kavita` : ''}`;
             const visible = state.pages.slice(0, state.visibleCount);
             container.innerHTML = visible.length ? visible.map((page, index) => `
-                <article class="archive-page-card${page.managedCover ? ' managed-cover' : ''}" data-page-index="${index}" ${page.managedCover ? '' : 'draggable="true"'}>
+                <article class="archive-page-card${page.managedCover ? ' managed-cover' : ''}" data-page-index="${index}" ${page.managedCover || state.kind === 'recovery' ? '' : 'draggable="true"'}>
                     <div class="archive-page-heading"><strong>Page ${index + 1}</strong>${page.managedCover ? '<span class="tag warn">Managed cover · pinned</span>' : `<span class="work-meta">${formatBytes(page.size)}</span>`}</div>
                     ${page.previewable ? `<a class="archive-page-image-wrap" href="${archiveEditorImageUrl(page.entryIndex, state)}" target="_blank" rel="noopener" title="${page.extension === '.jxl' ? 'Open full-size image preview' : 'Open original full-size image in a new tab'}"><img class="archive-page-image" loading="lazy" decoding="async" src="${archiveEditorImageUrl(page.entryIndex, state)}" alt="${escapeHTML(page.name)}"></a>` : `<div class="compare-loading">Preview unavailable for ${escapeHTML((page.extension || '').toUpperCase())} page. The file is still inside the CBZ and can be removed below.</div>`}
                     <div class="archive-page-name" title="${escapeHTML(page.name)}">${escapeHTML(page.name)}${page.unsupportedFormat ? ' <span class="tag bad">Unsupported format</span>' : ''}${page.extension === '.jxl' ? ' <span class="tag warn">Kavita requires conversion</span>' : ''}</div>
-                    ${page.managedCover ? '<div class="archive-page-lock">This image is controlled by the Chapter Covers rule.</div>' : `<div class="archive-page-actions"><button class="secondary small-button" onclick="moveArchivePage(${index}, -1)" ${normalPages.indexOf(page) <= 0 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} up">↑ Up</button><button class="secondary small-button" onclick="moveArchivePage(${index}, 1)" ${normalPages.indexOf(page) === normalPages.length - 1 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} down">↓ Down</button><button class="danger small-button" onclick="deleteArchiveEditorPage(${index})" ${state.busy || state.dirty || normalPages.length <= 1 ? 'disabled' : ''}>Delete Page</button></div>`}
+                    ${state.kind === 'recovery' ? '' : page.managedCover ? '<div class="archive-page-lock">This image is controlled by the Chapter Covers rule.</div>' : `<div class="archive-page-actions"><button class="secondary small-button" onclick="moveArchivePage(${index}, -1)" ${normalPages.indexOf(page) <= 0 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} up">↑ Up</button><button class="secondary small-button" onclick="moveArchivePage(${index}, 1)" ${normalPages.indexOf(page) === normalPages.length - 1 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} down">↓ Down</button><button class="danger small-button" onclick="deleteArchiveEditorPage(${index})" ${state.busy || state.dirty || normalPages.length <= 1 ? 'disabled' : ''}>Delete Page</button></div>`}
                 </article>`).join('') : '<div class="empty">No recognized image pages were found in this CBZ.</div>';
-            $('archiveEditorCount').textContent = `${state.pages.length.toLocaleString()} total images · ${normalPages.length.toLocaleString()} chapter pages${state.dirty ? ' · Page order has unsaved changes' : ' · Saved'}`;
-            $('archiveEditorSave').disabled = !state.dirty || state.busy || normalPages.length < 2;
+            $('archiveEditorCount').textContent = `${state.pages.length.toLocaleString()} total images · ${normalPages.length.toLocaleString()} chapter pages${state.kind === 'recovery' ? ' · Read-only' : state.dirty ? ' · Page order has unsaved changes' : ' · Saved'}`;
+            $('archiveEditorSave').disabled = state.kind === 'recovery' || !state.dirty || state.busy || normalPages.length < 2;
+            $('archiveEditorSave').style.display = state.kind === 'recovery' ? 'none' : '';
             $('archiveEditorSave').textContent = state.busy ? 'Saving…' : 'Save Page Order';
             const loadMore = state.pages.length > state.visibleCount;
             $('archiveEditorLoadMore').style.display = loadMore ? '' : 'none';
@@ -2159,7 +2496,7 @@
 
         function moveArchivePage(index, direction) {
             const state = archiveEditorState;
-            if (!state || state.busy || !state.pages.length) return;
+            if (!state || state.kind === 'recovery' || state.busy || !state.pages.length) return;
             const normalIndices = state.pages.map((page, position) => page.managedCover ? -1 : position).filter(position => position >= 0);
             const position = normalIndices.indexOf(Number(index));
             const targetPosition = position + Number(direction);
@@ -2172,7 +2509,7 @@
 
         function archivePageDragStart(event, index) {
             const page = archiveEditorState?.pages?.[index];
-            if (!page || page.managedCover || archiveEditorState.busy) { event.preventDefault(); return; }
+            if (!page || archiveEditorState.kind === 'recovery' || page.managedCover || archiveEditorState.busy) { event.preventDefault(); return; }
             archiveEditorDragIndex = Number(index);
             event.dataTransfer.effectAllowed = 'move';
             event.dataTransfer.setData('text/plain', String(index));
@@ -2183,7 +2520,7 @@
             const state = archiveEditorState;
             const fromIndex = archiveEditorDragIndex;
             archiveEditorDragIndex = null;
-            if (!state || fromIndex == null || fromIndex === targetIndex) return;
+            if (!state || state.kind === 'recovery' || fromIndex == null || fromIndex === targetIndex) return;
             if (state.pages[fromIndex]?.managedCover || state.pages[targetIndex]?.managedCover) return;
             const normalPages = state.pages.filter(page => !page.managedCover);
             const managedPages = state.pages.filter(page => page.managedCover);
@@ -2198,13 +2535,13 @@
 
         async function saveArchivePageOrder() {
             const state = archiveEditorState;
-            if (!state || !state.dirty || state.busy) return;
+            if (!state || state.kind === 'recovery' || !state.dirty || state.busy) return;
             state.busy = true;
             renderArchiveEditor();
             try {
                 const entryOrder = state.pages.filter(page => !page.managedCover).map(page => page.entryIndex);
                 const endpoint = state.kind === 'library' ? '/api/library/archive/reorder' : `/api/${archiveEditorCollection()}/${state.id}/pages/reorder`;
-                const body = state.kind === 'library' ? { path: state.filePath, entryOrder } : { entryOrder };
+                const body = state.kind === 'library' ? { path: state.filePath, entryOrder, editSession: state.editSession } : { entryOrder, editSession: state.editSession };
                 const result = await postJSON(endpoint, body);
                 await refreshArchiveEditorPages();
                 await notifyDialog(result.message || 'Page order saved.', 'Chapter page order');
@@ -2222,7 +2559,7 @@
         async function deleteArchiveEditorPage(index) {
             const state = archiveEditorState;
             const page = state?.pages?.[index];
-            if (!state || !page || state.busy || page.managedCover) return;
+            if (!state || state.kind === 'recovery' || !page || state.busy || page.managedCover) return;
             if (state.dirty) {
                 await notifyDialog('Save the new page order before deleting a page. This avoids changing the wrong ZIP entry after the archive is reordered.', 'Save page order first');
                 return;
@@ -2877,11 +3214,11 @@
             } catch (error) { await notifyDialog(error.message, 'PanelKeeper error'); }
         }
         async function restoreRecovery(id) {
-            if (!await confirmDialog('Restore this previous version? If a newer file currently occupies the original path, that newer file will be moved into Recovery first.', { title: 'Restore previous version', confirmText: 'Restore Version' })) return;
+            if (!await confirmDialog('Restore this CBZ to its saved location? Existing library chapters are backed up before replacement. If the Downloads filename is occupied by a different file, restoration stops without moving either file.', { title: 'Restore previous version', confirmText: 'Restore Version' })) return;
             try {
                 const result = await postJSON(`/api/recovery/${id}/restore`, {});
                 selectedRecoveryIds.delete(Number(id));
-                await notifyDialog(result.message || 'Restored.', 'Recovery');
+                await notifyDialog(result.message || 'Restored.', `Restored Recovery #${result.restoredId || id}`);
                 await Promise.all([loadRecoveryFilters(), loadRecovery(), loadLogs(), updateHealth()]);
             } catch (error) { await notifyDialog(error.message, 'Recovery error'); }
         }
@@ -3596,7 +3933,11 @@ ${Number(result.skipped).toLocaleString()} stale finding(s) were skipped.` : ''}
 ${result.fixed || 0} repair action(s) completed.
 ${result.sentToAttention || 0} item(s) sent to Files Needing Attention.
 ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC repairs');
-                await runScan();
+
+                await loadQcFilters();
+                qcPage = 0;
+                await renderQC();
+                await updateHealth();
             } catch (error) { await notifyDialog(error.message, 'PanelKeeper error'); }
         }
         async function toggleAutoQC() {
@@ -4042,6 +4383,88 @@ ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC r
             } catch (error) {
                 $('coverBulkJobStatus').textContent = `Could not retrieve bulk cover progress: ${error.message}`;
             }
+        }
+
+        function updateAutoCoverDefaultRangeLabels() {
+            $('autoDefaultFontSizeValue').textContent = `${$('autoDefaultFontSize').value}%`;
+            $('autoDefaultOutlineWidthValue').textContent = $('autoDefaultOutlineWidth').value;
+            $('autoDefaultPanelOpacityValue').textContent = `${$('autoDefaultPanelOpacity').value}%`;
+        }
+        async function openKavitaAutoCoverDefaultsModal() {
+            const modal = $('kavitaAutoCoverDefaultsModal');
+            $('autoDefaultSettingsStatus').textContent = 'Loading settings…';
+            $('autoDefaultSaveButton').disabled = true;
+            $('autoDefaultApplySelected').checked = false;
+            modal.classList.add('open');
+            modal.setAttribute('aria-hidden', 'false');
+            try {
+                const response = await api('/api/covers/kavita/auto-defaults');
+                const d = response.design || {};
+                $('autoDefaultTemplate').value = d.template || 'Chapter {number}';
+                $('autoDefaultPosition').value = d.position || 'bottom-center';
+                $('autoDefaultFontSize').value = d.fontSize ?? 10;
+                $('autoDefaultOutlineWidth').value = d.outlineWidth ?? 3;
+                $('autoDefaultTextColor').value = d.textColor || '#ffffff';
+                $('autoDefaultOutlineColor').value = d.outlineColor || '#000000';
+                $('autoDefaultPanelColor').value = d.panelColor || '#000000';
+                $('autoDefaultPanelOpacity').value = Math.round(Number(d.panelOpacity ?? .35) * 100);
+                updateAutoCoverDefaultRangeLabels();
+                $('autoDefaultPanelEnabled').checked = Boolean(d.panelEnabled);
+                $('autoDefaultSettingsStatus').textContent = 'Saving defaults does not modify existing manga.';
+                $('autoDefaultSaveButton').disabled = false;
+            } catch (error) { $('autoDefaultSettingsStatus').textContent = `Could not load defaults: ${error.message}`; }
+        }
+        function closeKavitaAutoCoverDefaultsModal() {
+            const modal = $('kavitaAutoCoverDefaultsModal');
+            modal.classList.remove('open');
+            modal.setAttribute('aria-hidden', 'true');
+        }
+        async function saveKavitaAutoCoverDefaultsModal() {
+            const saveButton = $('autoDefaultSaveButton');
+            const status = $('autoDefaultSettingsStatus');
+            const apply = $('autoDefaultApplySelected').checked;
+            const eligible = [...selectedBulkCoverSeries].filter(name => coverSeriesRows.find(row => row.series === name)?.kavitaCoverSource?.autoCoverEnabled);
+            if (apply && !eligible.length) {
+                status.textContent = 'Select at least one Auto Cover-enabled manga in Management before applying settings to existing chapters.';
+                return;
+            }
+            if (apply && !await confirmDialog(`Save these defaults and regenerate covers for ${eligible.length} selected Auto Cover manga? Existing designs for those manga will be replaced.`,
+                { title: 'Apply Auto Cover Settings', confirmText: 'Save & Apply' })) return;
+            const fontSize = Number($('autoDefaultFontSize').value);
+            const outlineWidth = Number($('autoDefaultOutlineWidth').value);
+            const opacity = Number($('autoDefaultPanelOpacity').value);
+            if (!Number.isFinite(fontSize) || fontSize < 2.5 || fontSize > 14 ||
+                !Number.isFinite(outlineWidth) || outlineWidth < 0 || outlineWidth > 10 ||
+                !Number.isFinite(opacity) || opacity < 0 || opacity > 95) {
+                status.textContent = 'Enter a valid text size, outline width, and panel opacity before saving.';
+                return;
+            }
+            const design = {
+                template: $('autoDefaultTemplate').value.trim() || 'Chapter {number}',
+                position: $('autoDefaultPosition').value,
+                fontSize,
+                outlineWidth,
+                textColor: $('autoDefaultTextColor').value,
+                outlineColor: $('autoDefaultOutlineColor').value,
+                panelColor: $('autoDefaultPanelColor').value,
+                panelOpacity: opacity / 100,
+                panelEnabled: $('autoDefaultPanelEnabled').checked
+            };
+            saveButton.disabled = true;
+            status.textContent = 'Saving Auto Cover defaults…';
+            try {
+                await postJSON('/api/covers/kavita/auto-defaults', { design });
+                if (apply) {
+                    const result = await postJSON('/api/covers/bulk', { action: 'apply_defaults', series: eligible });
+                    coverBulkJobId = result.job?.id || null;
+                    if (result.job) { showBulkCoverJob(result.job); pollBulkAutoCoverJob(result.job.id); }
+                }
+                closeKavitaAutoCoverDefaultsModal();
+                $('coverBulkJobResults').textContent = apply
+                    ? `Saved defaults and queued updates for ${eligible.length} manga.`
+                    : 'Auto Cover defaults saved for newly enabled manga. Existing designs unchanged.';
+            } catch (error) { status.textContent = `Save failed: ${error.message}`; }
+            finally { saveButton.disabled = false; }
         }
 
         async function startBulkAutoCoverAction(action) {
@@ -4746,7 +5169,7 @@ ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC r
                     if (['queued','running'].includes(response.staticJob.status)) pollCoverJob(response.staticJob.id);
                 }
                 $('kavitaAutoCoverStatus').textContent = autoCoverEnabled
-                    ? `Auto Cover saved. Kavita main image selected; generator configured at ${response.autoCover?.design?.fontSize || 10}% text, bottom center.`
+                    ? `Auto Cover saved. Generator configured at ${response.autoCover?.design?.fontSize ?? 10}% text, ${(response.autoCover?.design?.position || 'bottom-center').replace(/-/g, ' ')}.`
                     : response.autoCover?.message || 'Auto Cover is off.';
                 if (response.autoCover?.kavitaSeriesId) {
                     kavitaSeriesMatch = { id: response.autoCover.kavitaSeriesId, name: response.autoCover.kavitaSeriesName || kavitaSeriesMatch?.name || '' };
@@ -5200,6 +5623,14 @@ ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC r
         function syncRecoveryRetentionControls() {
             $('backupRetentionDays').disabled = !$('recoveryAutoExpire').checked;
         }
+
+        async function loadAppVersion() {
+            try {
+                const health = await api('/api/health');
+                $('appVersion').textContent = typeof health.version === 'string' && health.version.trim()
+                    ? health.version.trim().replace(/^v(?=\d)/i, '') : 'Unavailable';
+            } catch (_) { $('appVersion').textContent = 'Unavailable'; }
+        }
         async function loadSettings() {
             try {
                 const settings = await api('/api/settings');
@@ -5223,6 +5654,14 @@ ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC r
                 $('backupRetentionDays').value = settings.backupRetentionDays ?? 14;
                 syncRecoveryRetentionControls();
                 $('minimumFileAgeSeconds').value = settings.minimumFileAgeSeconds ?? 120;
+                $('historyAutoPrune').checked = String(settings.historyAutoPrune ?? 'false') === 'true';
+                $('historyRetentionDays').value = settings.historyRetentionDays ?? 365;
+                $('kavitaRescanOnChanges').checked = String(settings.kavitaRescanOnChanges ?? 'false') === 'true';
+                $('kavitaRescanImports').checked = String(settings.kavitaRescanImports ?? 'true') === 'true';
+                $('kavitaRescanEdits').checked = String(settings.kavitaRescanEdits ?? 'true') === 'true';
+                $('kavitaRescanCovers').checked = String(settings.kavitaRescanCovers ?? 'true') === 'true';
+                syncKavitaRescanControls();
+                syncHistoryRetentionControls();
                 $('logRetention').value = settings.logRetention || 5000;
                 $('logFileMaxMB').value = settings.logFileMaxMB || 2;
                 await loadKavitaConnectionSettings();
@@ -5260,6 +5699,45 @@ ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC r
                 status.textContent = `Save failed: ${error.message}`;
             }
         }
+        async function resetQcCache() {
+            if (!await confirmDialog('Reset the QC file cache? The next Scan Library run will reinspect all CBZ files. Existing findings, Not an Issue decisions and History will be kept.',
+                { title: 'Reset QC file cache', confirmText: 'Reset Cache' })) return;
+            const button = $('resetQcCacheButton');
+            const status = $('resetQcCacheStatus');
+            button.disabled = true;
+            status.textContent = 'Resetting QC file cache…';
+            try {
+                const result = await postJSON('/api/qc/cache/reset', {});
+                status.textContent = result.message;
+            } catch (error) { status.textContent = `Cache reset failed: ${error.message}`; }
+            finally { button.disabled = false; }
+        }
+        function syncHistoryRetentionControls() {
+            $('historyRetentionDays').disabled = !$('historyAutoPrune').checked;
+        }
+        async function saveHistorySettings() {
+            const status = $('historySettingsStatus');
+            try {
+                await postJSON('/api/settings', { key: 'historyRetentionDays', value: $('historyRetentionDays').value });
+                await postJSON('/api/settings', { key: 'historyAutoPrune', value: $('historyAutoPrune').checked });
+                status.textContent = 'History settings saved.';
+            } catch (error) { status.textContent = `Save failed: ${error.message}`; }
+        }
+        function syncKavitaRescanControls() {
+            const enabled = $('kavitaRescanOnChanges').checked;
+            for (const key of ['kavitaRescanImports','kavitaRescanEdits','kavitaRescanCovers']) $(key).disabled = !enabled;
+        }
+        async function saveKavitaRescanPreference(key = 'kavitaRescanOnChanges') {
+            const status = $('kavitaRescanStatus');
+            syncKavitaRescanControls();
+            try {
+                await postJSON('/api/settings', { key, value: $(key).checked });
+                status.textContent = 'Preference saved.';
+            } catch (error) {
+                status.textContent = `Could not save: ${error.message}`;
+                await loadSettings();
+            }
+        }
         async function saveProcessingSettings() {
             const values = {
                 autoQCIntervalHours: $('autoQCIntervalHours').value,
@@ -5294,6 +5772,7 @@ ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC r
         for (const modal of document.querySelectorAll('.modal')) modal.addEventListener('click', event => {
             if (event.target !== modal) return;
             if (modal.id === 'comicInfoPreviewModal') closeComicInfoPreview();
+            if (modal.id === 'kavitaAutoCoverDefaultsModal') closeKavitaAutoCoverDefaultsModal();
             if (modal.id === 'editModal') closeEditModal();
             if (modal.id === 'compareModal') closeCompareModal();
             if (modal.id === 'archiveEditorModal') closeArchiveEditor();
@@ -5303,9 +5782,12 @@ ${result.sentToConflicts || 0} item(s) transferred to Chapter Conflicts.`, 'QC r
             if ($('comicInfoPreviewModal').classList.contains('open')) { closeComicInfoPreview(); return; }
             if ($('archiveEditorModal').classList.contains('open')) { closeArchiveEditor(); return; }
             if ($('compareModal').classList.contains('open')) { closeCompareModal(); return; }
+            if ($('kavitaAutoCoverDefaultsModal').classList.contains('open')) { closeKavitaAutoCoverDefaultsModal(); return; }
             if ($('editModal').classList.contains('open')) closeEditModal();
         });
 
+        $('historyDateMode').value = '';
+        historyDateModeChanged(true);
         refreshOverview();
         loadSettings();
         window.addEventListener('scroll', () => $('backToTop').classList.toggle('visible', window.scrollY > 500 && !$('compareModal').classList.contains('open') && !$('editModal').classList.contains('open')), { passive: true });
