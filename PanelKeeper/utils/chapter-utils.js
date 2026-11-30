@@ -79,8 +79,37 @@ function hasIgnoredChapterTerms(value, ignoredTerms = []) {
     return stripIgnoredChapterTerms(raw, ignoredTerms) !== raw.replace(/\s+/g, ' ').trim();
 }
 
+function expandSeasonTitleMarkers(title) {
+    return String(title || '').replace(/(?<![\p{L}\p{N}])S0*(\d{1,3})(start|end)?(?![\p{L}\p{N}])/giu,
+        (match, number, boundary) => {
+            const season = Number(number);
+            if (season <= 0) return match;
+            return `Season ${season}${boundary ? ` ${boundary[0].toUpperCase()}${boundary.slice(1).toLowerCase()}` : ''}`;
+        });
+}
+
+function seasonBoundaryBeforeChapter(stem) {
+    const marker = /\b(?:chapter|chap|chp|ch|c|episode|ep)\s*\.?\s*(?:#\s*)?\d/iu.exec(stem);
+    if (!marker) return '';
+    const prefix = stem.slice(0, marker.index);
+    const match = /(?:^|[^\p{L}\p{N}])(S0*\d{1,3}(?:[\s._:–—-]*(?:start|end))?)(?![\p{L}\p{N}])/iu.exec(prefix);
+    return match ? match[1] : '';
+}
+
+function hasSeasonTitleShorthand(filename, seriesName = '') {
+    let stem = portableBasename(filename).replace(/\.(?:cbz|zip)$/i, '');
+    stem = removeSeriesFromStem(stem, seriesName);
+
+    if (!/(?<![\p{L}\p{N}])S0*\d{1,3}(?:start|end)?(?![\p{L}\p{N}])/iu.test(stem)) return false;
+
+    const chapter = parseChapterBase(filename, seriesName);
+    return Boolean(chapter && /\bSeason\s+\d{1,3}\b/i.test(chapter.additionalText || '')
+        && expandSeasonTitleMarkers(stem) !== stem);
+}
+
 function cleanChapterTitle(tail) {
     let value = stripTranslatorCredits(tail);
+    value = expandSeasonTitleMarkers(value);
 
     value = value.replace(/\s*\(\d{1,6}\)\s*$/i, ' ');
     value = value.replace(/[\s._-]*v\d+\s*$/i, ' ');
@@ -209,6 +238,11 @@ function parseChapterBase(filename, seriesName = '', options = {}) {
         }
     }
 
+    if (numberText) {
+        const precedingBoundary = seasonBoundaryBeforeChapter(stem);
+        if (precedingBoundary) tail = `${precedingBoundary}${tail ? ` - ${tail}` : ''}`;
+    }
+
     if (!numberText && specialMatch) {
         const marker = specialMatch[0].toLowerCase().replace(/\s+/g, ' ');
         const prefix = marker === 'one shot' || marker === 'oneshot' ? 'One-Shot'
@@ -297,7 +331,19 @@ function findVolumeMarker(stem) {
     addMatches(/\b(?:volume|vol)\.?\s*(\d+(?:\.\d+)?)(?:\s*[-–—]\s*(?:(?:volume|vol)\.?\s*)?(\d+(?:\.\d+)?))?/giu);
     addMatches(/\b(?:tome|t)\.?\s*(\d+(?:\.\d+)?)(?:\s*[-–—]\s*(?:(?:tome|t)\.?\s*)?(\d+(?:\.\d+)?))?/giu);
 
-    addMatches(/\bS(\d{1,4})(?![a-z0-9])/giu, 1, null);
+    for (const match of text.matchAll(/\bS(\d{1,4})(?![a-z0-9])/giu)) {
+        const tail = text.slice(match.index + match[0].length);
+        if (chapterMarker >= 0 && match.index > chapterMarker) continue;
+        if (/^[\s._:–—-]+(?:start|end)\b/iu.test(tail)) continue;
+
+        if (chapterMarker >= 0 && match.index < chapterMarker
+            && /^[\s._:–—-]*(?:start|end)?[\s._:–—-]*(?:chapter|chap|chp|ch|episode|ep)\b/iu.test(tail)) continue;
+        const number = Number(match[1]);
+        if (!Number.isFinite(number)) continue;
+        candidates.push({ index: match.index, length: match[0].length, number,
+            endNumber: number, key: String(number), label: `Volume ${formatVolumeNumber(number)}`,
+            raw: match[0], kind: 'explicit' });
+    }
 
     addMatches(/(?:卷|册)\s*(\d+(?:\.\d+)?)(?:\s*[-–—]\s*(\d+(?:\.\d+)?))?/gu);
     addMatches(/(\d+(?:\.\d+)?)\s*巻(?:\s*[-–—]\s*(\d+(?:\.\d+)?))?/gu);
@@ -543,5 +589,7 @@ module.exports = {
     stripIgnoredChapterTerms,
     hasIgnoredChapterTerms,
     cleanChapterTitle,
+    expandSeasonTitleMarkers,
+    hasSeasonTitleShorthand,
     portableBasename
 };
