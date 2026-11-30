@@ -35,12 +35,18 @@ qcDb.exec(`
         parser_version INTEGER NOT NULL DEFAULT 1
     );
 
+    CREATE TABLE IF NOT EXISTS qc_scan_control (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS qc_scan_runs (
         id TEXT PRIMARY KEY,
         root TEXT NOT NULL,
         reason TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'running',
         auto_fix INTEGER NOT NULL DEFAULT 0,
+        force_recheck INTEGER NOT NULL DEFAULT 0,
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         finished_at TEXT,
@@ -81,6 +87,10 @@ qcDb.exec(`
     CREATE INDEX IF NOT EXISTS idx_qc_runs_root_status ON qc_scan_runs(root, status, started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_qc_scan_dirs_queue ON qc_scan_dirs(run_id, status, id);
 `);
+
+if (!qcDb.prepare('PRAGMA table_info(qc_scan_runs)').all().some(column => column.name === 'force_recheck')) {
+    qcDb.exec('ALTER TABLE qc_scan_runs ADD COLUMN force_recheck INTEGER NOT NULL DEFAULT 0');
+}
 
 qcDb.dbPath = qcDbPath;
 module.exports = qcDb;
