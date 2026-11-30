@@ -22,6 +22,7 @@ PanelKeeper works with files that already exist in your configured folders. It d
 - **Chapter covers:** Select or import a local image and insert it as the first page of existing or new CBZ files. Optional Kavita integration to pull current cover.
 - **ComicInfo metadata:** Choose a global handling policy for CBZ files, **Leave alone** is the default. Update, Remove, Replace, and Upgrade are opt-in policies. Global and per-series templates are available for Replace and Upgrade.
 - **Recovery and review queues:** Preserve displaced files and provide dedicated Conflicts, Attention, and Recovery work areas.
+- **History:** Review processing and QC runs, file changes, review decisions, Recovery activity, and settings or metadata updates. Filter activity, open available related items, and undo eligible **Not an Issue** decisions.
 - **Scheduling and integrations:** Schedule the processing pipeline with configurable automatic QC, and optionally run detection-only full-library QC scans. Optional Kavita integration and Home Assistant webhook notifications are available.
 
 ## Requirements
@@ -180,6 +181,14 @@ The standard cover workflow uses an image stored in the manga folder. Choose an 
 When Kavita is connected, you can also use **Download Kavita Main Cover** to save its series cover as a normal image in the manga folder. Kavita serves a resized series-cover image based on **Settings → Media → Cover Image Size** (default 320×455). If you plan to use Kavita covers for chapter covers, choose a larger size in Kavita and regenerate its cover media **before downloading/refreshing the cover in PanelKeeper**. PanelKeeper displays the returned cover dimensions in the preview and saves it with lossless WebP encoding, but cannot reconstruct detail missing from Kavita's thumbnail. That download does not enable Auto Cover, select the image, or modify any chapter CBZ. After downloading, choose the image from the local cover selector and apply it with the regular cover rule if you want to use it for chapter first pages.
 
 Kavita Auto Cover is a separate optional integration. Enable it only when you want PanelKeeper to generate chapter-specific first pages from Kavita's main manga cover. Its setting and bulk-management controls do not replace the local image workflow. You can download a Kavita cover for manual use without enabling Auto Cover, or enable Auto Cover separately when you want generated chapter covers. Managed/generated chapter covers are refreshed when supported chapter filenames, chapter numbers, or series titles change, including changes to Specials.
+
+## History
+
+The **History** tab provides a searchable record of pipeline and QC runs, chapter and file operations, Conflicts and Attention decisions, Recovery activity, and settings or ComicInfo changes. Unlike System Logs, History organizes these actions into records with their results and relevant details. You can filter by manga or filename, activity type, source (manual, automatic, or system), result, and date range. Manga names and files link to their current Library Manager, Conflict, Attention, or Recovery destinations when those items are still available.
+
+**Not an Issue** decisions are tracked in History. Use **Not an Issue decisions** to find dismissals, and **Undo Not an Issue** to restore an eligible, still-active dismissal to QC without changing the CBZ. The original decision and its reversal remain in History. An older decision cannot undo a newer one.
+
+Under **Settings → History**, **Automatically prune History** is off by default. If enabled, **History retention (days)** defaults to 365 days and can be set from 1 to 3650 days. History retention is separate from Recovery backup expiration and System Log retention. History entries are stored in PanelKeeper's main database, not in the rolling text log.
 
 ## Recovery expiration
 
