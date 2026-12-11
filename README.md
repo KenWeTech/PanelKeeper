@@ -15,9 +15,12 @@ PanelKeeper works with files that already exist in your configured folders. It d
 - **Automated CBZ processing:** Map incoming source folders to destination manga folders. Scheduled processing handles new files and applies the configured naming, metadata, and cover rules.
 - **Chapter-aware organization:** Recognizes chapter numbers, decimals, lettered parts, named Specials, and optional per-manga volume modes. Global ignored words and phrases apply across the library; additional per-series rules are stored separately and apply only to the selected manga. Both are combined during chapter parsing and QC.
 - **Conservative chapter upgrades:** Compares image content and reading order before replacing an existing chapter. Verified upgrades move the previous version to Recovery. Uncertain comparisons are sent to Chapter Conflicts so both copies can be reviewed.
-- **Quality Control:** Detects naming, Special-folder, ComicInfo, archive, duplicate-chapter, and unsupported-image issues. Findings can be repaired manually or dismissed as **Not an Issue**.
+- **Quality Control:** Detects naming, Special-folder, ComicInfo, archive, duplicate-chapter, unsupported-image, blank-page, broken-page, and image-blacklist issues. Findings can be repaired manually or dismissed as **Not an Issue**.
+- **Image Blacklist and Whitelist:** Manage exact-image matches and visual suggestions to identify unwanted pages, while keeping approved images from being flagged by matching checks.
+- **Loose chapter folders:** Detect eligible image folders and package them as CBZ chapters through the existing QC and processing workflows.
 - **JPEG XL conversion:** Preview JXL pages and convert JXL images inside individual or multiple CBZ files to lossless WebP, with PNG fallback for oversized or incompatible pages. The original archive is retained in Recovery.
 - **Library Manager:** Tracks manga folders and chapter inventory, identifies missing chapter numbers and duplicates, and supports folder renames/merges, chapter renames, and removal to Recovery.
+- **Wanted Chapters:** A separate `/wanted` page shows chapter gaps, incoming downloads, pending replacements, and a personal chapter checklist.
 - **Completed-series tracking:** Mark a manga complete to protect existing chapters from automatic replacement and save a fresh chapter baseline. Later successful inventory scans detect previously tracked files that have disappeared, including trailing chapters beyond the current highest number.
 - **Chapter covers:** Select or import a local image and insert it as the first page of existing or new CBZ files. Optional Kavita integration to pull current cover.
 - **ComicInfo metadata:** Choose a global handling policy for CBZ files, **Leave alone** is the default. Update, Remove, Replace, and Upgrade are opt-in policies. Global and per-series templates are available for Replace and Upgrade.
@@ -162,6 +165,8 @@ This is a conservative comparison, not an image-understanding system. Differentl
 | **QC Scanner → Run Automatic QC during pipeline** | After a download pipeline run. | Rechecks files touched by the pipeline and existing unresolved cached QC findings, then applies only the actions enabled in **Configure Automatic QC**. It does **not** trigger a full scan. |
 | **Scan Library** / **Repair Selected Issues** | When started manually. | Scanning only reports; manual repair applies the selected actions intentionally. |
 
+Image-page checks also identify blank, duplicate, blacklisted, broken, and unsupported pages, along with CBZs containing no chapter images. **Configure Automatic QC** has separate controls for each cleanup type, including applicable page-selection rules and **Process without review** options. An enabled option can clean eligible verified pages while findings requiring review go to Attention. The original CBZ is preserved through the applicable Recovery-first file operations. Empty CBZs have a separate optional **Move empty CBZ files to Recovery** setting; when disabled, they go to Attention. Scheduled Full QC scanning remains detection-only.
+
 Quality Control checks filenames, chapter parsing, Special-folder placement, ComicInfo metadata actions, archive integrity, unsupported CBZ image formats, and duplicate chapter identities. **Not an Issue** applies only to the selected issue type(s) for each CBZ; other findings remain active. JXL pages can be previewed in the CBZ page viewer using ImageScript without modifying the archive (lossless WebP previews when dimensions allow, otherwise lossless PNG for tall pages); Kavita still requires those pages to be converted to a supported format. ComicInfo findings are evaluated against the saved policy: Leave alone makes no changes, Update corrects existing chapter identity fields, Remove deletes ComicInfo.xml, Replace writes the saved template, and Upgrade fills missing template fields. Replace and Upgrade require a global or manga-specific template. Policy failures are listed in Files Needing Attention and can be rechecked using the currently saved policy. Findings can be repaired, dismissed individually or in bulk as **Not an Issue**, or moved to the appropriate review workflow. Dismissals are tied to the file's current path and file state; a changed file can be checked again.
 
 The saved ComicInfo policy is the library-wide default for incoming files, scheduled metadata maintenance, and QC repairs. Changing the selected policy does not immediately rewrite existing chapters; use **Apply selected ComicInfo policy to this manga** to run it against one manga now. The available modes are **Leave alone** (make no automatic metadata changes), **Update** (synchronize existing series/chapter identity fields), **Remove** (delete ComicInfo.xml), **Replace** (write the saved template), and **Upgrade** (fill missing template fields while preserving existing values). Replace and Upgrade require a global or manga-specific template. If a policy operation fails, the CBZ is listed in Files Needing Attention with the failed policy identified, and Recheck retries the currently saved policy rather than always removing XML.
@@ -174,6 +179,12 @@ When **Mark this manga as complete** is enabled, PanelKeeper first performs a fr
 
 A folder that is missing or inaccessible is not treated as an empty manga, and an unsuccessful scan does not update the missing-chapter history. When a tracked chapter disappears, PanelKeeper can send a Home Assistant notification if a webhook is configured and **Missing chapters in completed manga** notifications are enabled in Settings. An alert is sent once for each disappearance episode; if the chapter returns and later disappears again, it can trigger another alert. Turning off the completed flag removes that series' completion baseline and restores normal replacement behavior.
 
+## Wanted Chapters
+
+Open `http://YOUR-PANELKEEPER-HOST:7001/wanted` directly. **Wanted Chapters** is a separate page, with no link in the main navigation for now. It uses PanelKeeper's library inventory to show missing chapter numbers and ranges, including per-manga volume handling and tracked chapters missing from completed manga.
+
+The page also monitors the configured Downloads folder for incoming CBZs and loose chapter folders from mapped sources. **Pending replacements** are shown separately from additional incoming chapters and series awaiting their first import. Search, sort by missing or pending counts, copy series titles, and use the personal checklist and notes to track chapters. The page refreshes while open but does not start the processing pipeline.
+
 ## Chapter covers and Kavita
 
 The standard cover workflow uses an image stored in the manga folder. Choose an existing image or import one from your computer, enable the local cover rule, and save it for the selected manga. PanelKeeper can insert that image as the first page of existing and future chapter CBZ files. Optional chapter-specific designs can add a chapter number, title, volume, or manga name to the local image. Neither workflow requires a Kavita connection.
@@ -181,6 +192,8 @@ The standard cover workflow uses an image stored in the manga folder. Choose an 
 When Kavita is connected, you can also use **Download Kavita Main Cover** to save its series cover as a normal image in the manga folder. Kavita serves a resized series-cover image based on **Settings → Media → Cover Image Size** (default 320×455). If you plan to use Kavita covers for chapter covers, choose a larger size in Kavita and regenerate its cover media **before downloading/refreshing the cover in PanelKeeper**. PanelKeeper displays the returned cover dimensions in the preview and saves it with lossless WebP encoding, but cannot reconstruct detail missing from Kavita's thumbnail. That download does not enable Auto Cover, select the image, or modify any chapter CBZ. After downloading, choose the image from the local cover selector and apply it with the regular cover rule if you want to use it for chapter first pages.
 
 Kavita Auto Cover is a separate optional integration. Enable it only when you want PanelKeeper to generate chapter-specific first pages from Kavita's main manga cover. Its setting and bulk-management controls do not replace the local image workflow. You can download a Kavita cover for manual use without enabling Auto Cover, or enable Auto Cover separately when you want generated chapter covers. Managed/generated chapter covers are refreshed when supported chapter filenames, chapter numbers, or series titles change, including changes to Specials.
+
+Under **Settings → Processing & Storage**, **Save original CBZ to Recovery before chapter cover changes** is optional and off by default. When enabled, PanelKeeper keeps a restorable original CBZ whenever a chapter cover is added, replaced, or removed. When disabled, cover changes do not create that additional permanent Recovery backup.
 
 ## History
 
@@ -204,7 +217,7 @@ An HTTP success response means Home Assistant responded to the request; it does 
 
 ### Kavita
 
-Kavita connection settings are optional. When configured, PanelKeeper can use Kavita-related series metadata for comicinfo files and pull the main cover to support the available cover integration features. PanelKeeper does not replace Kavita as a reader or server.
+Kavita connection settings are optional. When configured, PanelKeeper can use Kavita-related series metadata for comicinfo files and pull the main cover to support the available cover integration features. PanelKeeper does not replace Kavita as a reader or server. Triggering a rescan in Kavita can be configured from settings.
 
 ## Data, backups, and security
 
@@ -213,4 +226,3 @@ PanelKeeper stores settings, mappings, inventory, review queues, Recovery record
 PanelKeeper can move, replace, and modify CBZ files as part of library management. Attention removal and automatic duplicate/conflict cleanup preserve the discarded archive in Recovery. Recovery backups can be restored or deleted manually. Recovery is not a substitute for an independent backup.
 
 **Security:** The application does not currently provide user authentication or multi-user access control. Run it only on a trusted machine or private network. Do not expose the web interface directly to the public internet. Use an appropriately secured VPN or authenticated reverse proxy if remote access is required.
-

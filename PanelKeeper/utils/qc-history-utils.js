@@ -23,9 +23,8 @@ function fullQcHistory({ job, scan, useCache = true, forceRecheck = false, resum
     const durationMs = Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)) || 0;
     const scheduled = job?.reason === 'scheduled full QC inspection';
     const failed = Boolean(error);
-    const cacheText = forceRecheck ? `${plural(checked, 'file')} rechecked (fresh scan after cache reset)`
-        : useCache ? `${plural(cached, 'cache hit')}; ${plural(checked - cached, 'file')} rechecked`
-            : `${plural(checked, 'file')} rechecked (cache bypassed)`;
+    const cacheText = useCache ? `${plural(cached, 'cache hit')}; ${plural(checked - cached, 'file')} rechecked${forceRecheck ? ' (reset: previously invalidated files checked)' : ''}`
+        : `${plural(checked, 'file')} rechecked (cache bypassed)`;
     const summary = `${scheduled ? 'Scheduled' : 'Manual'} Full QC ${failed ? 'failed' : 'completed'}: ${plural(checked, 'CBZ')} visited, ${cacheText}, ${plural(issues, 'file')} with current findings; ${duration(durationMs)}.${directoryErrors ? ` ${plural(directoryErrors, 'directory error')}.` : ''}${failed ? ` ${String(error).slice(0, 180)}` : ''}`;
     return {
         category: 'qc', action: failed ? 'full_scan_failed' : 'full_scan_completed',
@@ -33,7 +32,7 @@ function fullQcHistory({ job, scan, useCache = true, forceRecheck = false, resum
         filePath: scan?.root || job?.root || '', summary,
         details: { workflow: scheduled ? 'Scheduled Full QC' : 'Manual Full QC', mode: 'Inspection only',
             runId: String(job?.id || ''), startedAt, finishedAt, duration: duration(durationMs),
-            filesVisited: checked, cache: forceRecheck ? 'Bypassed after reset' : (useCache ? 'Enabled' : 'Disabled'), cacheHits: cached,
+            filesVisited: checked, cache: forceRecheck ? 'Reset: invalidated rows checked; fresh entries reused' : (useCache ? 'Enabled' : 'Disabled'), cacheHits: cached,
             filesRechecked: useCache ? Math.max(0, checked - cached) : checked,
             currentFilesWithFindings: issues, repairs: repaired, directoryErrors,
             resumed: Boolean(resumed), result: failed ? 'Failed' : (directoryErrors ? 'Completed with directory errors' : 'Completed'),
