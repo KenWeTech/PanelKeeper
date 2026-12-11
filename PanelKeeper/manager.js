@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const db = require('./database');
 const qcDb = require('./qc-database');
+const qcReviewCache = require('./utils/qc-review-cache').createQcReviewCache(qcDb);
 const activityHistory = require('./utils/activity-history');
 const { fullQcHistory, automaticQcHistory } = require('./utils/qc-history-utils');
 const zip = require('./utils/zip-utils');
@@ -23,10 +24,20 @@ const { buildComicInfoChapterContext } = require('./utils/comicinfo-context-util
 const { sanitizeSpecialQcIssue } = require('./utils/qc-special-utils');
 const { unsupportedImagesInDirectory, describeUnsupportedImages, isSupportedPageExtension } = require('./utils/image-format-utils');
 const sharp = require('sharp');
-const { getAutomaticQcActions, hasAutomaticQcActionableIssue } = require('./utils/automatic-qc-utils');
+const pageQuality = require('./utils/page-quality-utils');
+const terminalCbzQuality = require('./utils/terminal-cbz-quality');
+const {thumbnailForPage} = require('./utils/page-similarity-utils');
+const {serialise: serialiseWhitelistVisual, VisualWhitelistIndex, conservativeSameImage, hamming:visualHashDistance} = require('./utils/qc-visual-whitelist');
+const { planImagePageRemoval, validateManualCleanupChoices } = require('./utils/image-page-removal-utils');
+const { createLooseChapterService } = require('./utils/loose-chapter-service');
+const { inspectFolder: inspectLooseChapterFolder } = require('./utils/loose-chapter-utils');
+const { folderBirthtime } = require('./utils/loose-folder-identity');
+const looseRecoveryCopy = require('./utils/loose-recovery-copy');
+const recoveryFileIO = require('./utils/recovery-file-io');
+const { getAutomaticQcActions, mayRemoveImagePages, brokenRecoveryDecision, mayArchiveAllBrokenPages, mayArchiveEmptyCbz, hasAutomaticQcActionableIssue } = require('./utils/automatic-qc-utils');
 
 const APP_DIR = __dirname;
-const QC_ANALYSIS_VERSION = 14;
+const QC_ANALYSIS_VERSION = 16;
 const LOG_PATH = process.env.LOG_PATH ? path.resolve(process.env.LOG_PATH) : path.join(APP_DIR, 'manager_history.log');
 const DEFAULT_LOG_RETENTION = 5000;
 const DEFAULT_LOG_FILE_MAX_BYTES = 2 * 1024 * 1024;
@@ -78,7 +89,7 @@ const KAVITA_RESCAN_GROUPS = Object.freeze({
         'qc_chapter_renamed', 'comicinfo_edited', 'comicinfo_update',
         'comicinfo_remove', 'comicinfo_replace', 'comicinfo_upgrade',
         'jxl_converted', 'page_removed', 'pages_reordered', 'restored',
-        'moved_to_recovery', 'attention_file_removed',
+        'moved_to_recovery', 'attention_file_removed', 'image_pages_removed',
         'conflict_losing_copy_archived', 'conflict_winner_installed',
         'identical_download_archived', 'incomplete_download_archived'
     ]),
@@ -666,6 +677,21 @@ function chapterDesignHash(sourceHash, design, chapter, series) {
     })).digest('hex');
 }
 
+function coverRecoveryBeforeRewrite(archivePath, series) {
+    let recoveryId = null;
+    return {
+        async beforeRewrite() {
+
+            if (getSetting('coverRecoverySnapshots', 'false') !== 'true') return;
+
+            if (incomingChapterContext.getStore()?.isIncomingImport) return;
+            const backup = await createRecoverySnapshotForPath(archivePath, series, 'chapter-cover');
+            recoveryId = backup.id;
+        },
+        get recoveryId() { return recoveryId; }
+    };
+}
+
 async function applyChapterCoverDesignToFile(archivePath, series, designOverride = null) {
     const { destRoot } = getRoots();
     const resolvedArchive = path.resolve(archivePath);
@@ -692,7 +718,8 @@ async function applyChapterCoverDesignToFile(archivePath, series, designOverride
         return { changed: false, skipped: true, reason: 'already_current' };
     }
     const buffer = await chapterCoverGenerator.generateChapterCoverBuffer(coverPath, chapter, series, design);
-    const result = await zip.setManagedFirstImageBufferInPlace(resolvedArchive, buffer, '.webp');
+    const coverRecovery = coverRecoveryBeforeRewrite(resolvedArchive, series);
+    const result = await zip.setManagedFirstImageBufferInPlace(resolvedArchive, buffer, '.webp', coverRecovery);
     const after = await fs.stat(resolvedArchive);
     const now = new Date().toISOString();
     db.prepare(`INSERT INTO chapter_cover_insertions (archive_path, series, source_path, source_hash, design_hash, chapter_key, archive_size, archive_mtime, applied_at)
@@ -705,9 +732,10 @@ async function applyChapterCoverDesignToFile(archivePath, series, designOverride
     if (result.changed) {
         log(`[CHAPTER COVER GENERATED] ${path.basename(resolvedArchive)} · ${series} · ${chapter.label}`);
         recordHistory({ category: 'cover', action: 'chapter_cover_generated', origin: 'system', series,
-            filePath: resolvedArchive, summary: `Generated chapter cover for ${path.basename(resolvedArchive)}.` });
+            filePath: resolvedArchive, recoveryId: coverRecovery.recoveryId,
+            summary: `Generated chapter cover for ${path.basename(resolvedArchive)}.` });
     }
-    return { ...result, coverPath, chapterLabel: chapter.label };
+    return { ...result, coverPath, chapterLabel: chapter.label, recoveryId: coverRecovery.recoveryId };
 }
 
 function normalizeKavitaBaseUrl(input) {
@@ -1253,20 +1281,23 @@ async function applyCoverRuleToFile(archivePath, series) {
         const generatedRecord = db.prepare('SELECT 1 FROM chapter_cover_insertions WHERE archive_path=?').get(resolvedArchive);
         const staticRecord = db.prepare('SELECT 1 FROM cover_insertions WHERE archive_path=?').get(resolvedArchive);
         if (!generatedRecord && !staticRecord && !rule) return { changed: false, skipped: true, reason: 'no_rule' };
-        const result = await zip.removeManagedFirstImageInPlace(resolvedArchive);
+        const coverRecovery = coverRecoveryBeforeRewrite(resolvedArchive, series);
+        const result = await zip.removeManagedFirstImageInPlace(resolvedArchive, coverRecovery);
         db.prepare('DELETE FROM cover_insertions WHERE archive_path=?').run(resolvedArchive);
         db.prepare('DELETE FROM chapter_cover_insertions WHERE archive_path=?').run(resolvedArchive);
         if (result.changed) {
             log(`[COVER REMOVED] ${path.basename(resolvedArchive)} · ${series}`);
             recordHistory({ category: 'cover', action: 'chapter_cover_removed', origin: 'system', series,
-                filePath: resolvedArchive, summary: `Removed managed cover from ${path.basename(resolvedArchive)}.` });
+                filePath: resolvedArchive, recoveryId: coverRecovery.recoveryId,
+                summary: `Removed managed cover from ${path.basename(resolvedArchive)}.` });
         }
-        return { ...result, skipped: !result.changed };
+        return { ...result, skipped: !result.changed, recoveryId: coverRecovery.recoveryId };
     }
     const seriesPath = path.resolve(destRoot, series);
     const coverPath = await resolveSeriesCoverPath(seriesPath, rule.cover_path);
     if (!coverPath) throw new Error(`No cover image found in ${seriesPath}. Add c-cover, cover, folder, or poster image first.`);
-    const result = await zip.setManagedFirstImageInPlace(resolvedArchive, coverPath);
+    const coverRecovery = coverRecoveryBeforeRewrite(resolvedArchive, series);
+    const result = await zip.setManagedFirstImageInPlace(resolvedArchive, coverPath, coverRecovery);
     const stat = await fs.stat(resolvedArchive);
     if (result.hash) {
         db.prepare(`INSERT INTO cover_insertions (archive_path, series, cover_path, cover_hash, archive_size, archive_mtime, applied_at)
@@ -1279,10 +1310,10 @@ async function applyCoverRuleToFile(archivePath, series) {
     if (result.changed) {
         log(`[COVER APPLIED] ${path.basename(resolvedArchive)} · ${series} · ${path.basename(coverPath)}`);
         recordHistory({ category: 'cover', action: 'chapter_cover_applied', origin: 'system', series,
-            filePath: resolvedArchive, relatedPath: coverPath,
+            filePath: resolvedArchive, relatedPath: coverPath, recoveryId: coverRecovery.recoveryId,
             summary: `Applied selected cover to ${path.basename(resolvedArchive)}.` });
     }
-    return { ...result, coverPath };
+    return { ...result, coverPath, recoveryId: coverRecovery.recoveryId };
 }
 
 function formatChapterCoverJob(row) {
@@ -2341,7 +2372,7 @@ async function sendNotification(message, options = {}) {
             headers: {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json, text/plain, */*',
-                'User-Agent': 'PanelKeeper/1.11.24'
+                'User-Agent': `PanelKeeper/${require('./package.json').version}`
             },
             body: JSON.stringify(payload),
             signal: AbortSignal.timeout(12000),
@@ -2392,13 +2423,84 @@ function inferSeriesForFilePath(filePath) {
     return '';
 }
 
+const brokenRecoveryAlerts = { count:0, series:new Set() };
+function queueBrokenRecoveryAlert(series) {
+    brokenRecoveryAlerts.count++;
+    if (series) brokenRecoveryAlerts.series.add(series);
+}
+function flushBrokenRecoveryAlerts() {
+    if (!brokenRecoveryAlerts.count) return;
+    const count = brokenRecoveryAlerts.count;
+    const seriesCount = brokenRecoveryAlerts.series.size;
+    brokenRecoveryAlerts.count=0; brokenRecoveryAlerts.series.clear();
+    sendNotification(`PanelKeeper Automatic QC moved ${count} CBZ file(s) with confirmed broken pages to Recovery across ${seriesCount} manga. Open Recovery to inspect or restore them.`,
+        { event:'broken_pages_recovered' }).then(result => {
+            if (!result.sent && !result.skipped && result.reason && !result.reason.startsWith('No Home Assistant'))
+                log(`Broken-page Recovery notification not sent: ${result.reason}`, 'WARN');
+        }).catch(error=>log(`Broken-page Recovery notification failed: ${error.message}`,'WARN'));
+}
+const attentionAlertBatch = { count: 0, series: new Set(), timer: null };
+function flushAttentionAlerts() {
+    if (pipelinePromise || pipelineQcWorkerRunning || pipelineQcWorkerRequested ||
+        (activeQcJob && activeQcJob.status === 'running')) {
+        scheduleAttentionAlert();
+        return;
+    }
+    if (attentionAlertBatch.timer) { clearTimeout(attentionAlertBatch.timer); attentionAlertBatch.timer = null; }
+    if (!attentionAlertBatch.count) return;
+    const count = attentionAlertBatch.count;
+    const names = [...attentionAlertBatch.series];
+    attentionAlertBatch.count = 0;
+    attentionAlertBatch.series.clear();
+    const seriesText = names.length ? ` across ${names.length} manga` : '';
+    sendNotification(`PanelKeeper has ${count.toLocaleString()} new file(s) needing Attention${seriesText}. Review them in the Attention tab.`,
+        { event: 'attention' }).then(result => {
+            if (!result.sent && !result.skipped && result.reason && !result.reason.startsWith('No Home Assistant'))
+                log(`Attention summary webhook was not delivered: ${result.reason}`, 'WARN');
+        }).catch(error => log(`Attention summary webhook failed: ${error.message}`, 'WARN'));
+}
+function scheduleAttentionAlert() {
+    if (attentionAlertBatch.timer) return;
+    attentionAlertBatch.timer = setTimeout(() => {
+        attentionAlertBatch.timer = null;
+        flushAttentionAlerts();
+    }, 120000);
+    attentionAlertBatch.timer.unref?.();
+}
+function queueAttentionAlert(series) {
+    attentionAlertBatch.count++;
+    if (series) attentionAlertBatch.series.add(series);
+    scheduleAttentionAlert();
+}
+
+const latestBrokenPageAudit = db.prepare(`SELECT details_json FROM activity_history
+    WHERE category='image' AND action='broken_pages_detected' AND file_path=?
+    ORDER BY id DESC LIMIT 1`);
+function recordBrokenPagesDetected(filePath, series, broken, total, source, origin, stats) {
+    if (!Number.isSafeInteger(Number(broken)) || Number(broken) < 1) return false;
+    const fullPath = path.resolve(filePath);
+    let previous = {};
+    try { previous = JSON.parse(latestBrokenPageAudit.get(fullPath)?.details_json || '{}'); } catch (_) {}
+    const size = Number(stats?.size || 0);
+    const mtime = Math.floor(Number(stats?.mtimeMs || 0));
+    if (previous.size === size && previous.mtime === mtime &&
+        Number(previous.broken) === Number(broken)) return false;
+    const context = source === 'downloads' ? 'Incoming Downloads' :
+        source === 'automatic_qc' ? 'Automatic QC' : 'Full QC';
+    return recordHistory({category:'image',action:'broken_pages_detected',origin,
+        series,filePath:fullPath,
+        summary:`${context} found ${broken} broken image page(s) in ${path.basename(fullPath)}.`,
+        details:{broken,total,source,size,mtime}});
+}
+
 function recordFileIssue(filePath, kind, reason, stats) {
     const now = new Date().toISOString();
     const resolved = path.resolve(filePath);
     const size = stats?.size ?? 0;
     const mtime = stats?.mtimeMs ? Math.floor(stats.mtimeMs) : 0;
     const targetSeries = inferSeriesForFilePath(resolved);
-    const wasPending = Boolean(db.prepare("SELECT 1 FROM file_issues WHERE path=? AND status='pending'").get(resolved));
+    const prior = db.prepare("SELECT kind FROM file_issues WHERE path=? AND status='pending'").get(resolved);
+    const wasPending = Boolean(prior);
     db.prepare(`
         INSERT INTO file_issues (path, kind, reason, target_series, size, mtime, created_at, updated_at, status)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
@@ -2414,8 +2516,30 @@ function recordFileIssue(filePath, kind, reason, stats) {
             series: targetSeries, filePath: resolved,
             summary: `Flagged ${path.basename(resolved)} for Attention (${String(kind).replace(/_/g, ' ')}).${cause ? ` ${cause.slice(0, 350)}.` : ''}`,
             details: { issueType: kind } });
-        sendNotification(`PanelKeeper has a file that needs attention: ${path.basename(resolved)}${targetSeries ? ` (${targetSeries})` : ''}. Reason: ${String(reason).slice(0, 500)}`, { event: 'attention' }).catch(() => {});
+        queueAttentionAlert(targetSeries);
+    } else if (prior.kind !== kind) {
+
+        recordHistory({category:'attention',action:'issue_reclassified',
+            origin:pipelinePromise ? pipelineOrigin : pipelineQcWorkerRunning ? 'automatic' : 'system',
+            series:targetSeries,filePath:resolved,
+            summary:`Updated Attention finding for ${path.basename(resolved)}: ${prior.kind.replace(/_/g,' ')} → ${String(kind).replace(/_/g,' ')}.`,
+            details:{before:prior.kind,after:kind}});
     }
+}
+
+const latestTerminalQualityAudit = db.prepare(`SELECT details_json FROM activity_history
+    WHERE category='image' AND action=? AND file_path=? ORDER BY id DESC LIMIT 1`);
+function recordTerminalQualityDetected(filePath, series, kind, count, source, origin, stats) {
+    const action = kind === 'empty' ? 'empty_chapter_detected' : 'all_blacklisted_chapter_detected';
+    const fullPath = path.resolve(filePath);
+    const size = Number(stats?.size || 0), mtime = Math.floor(Number(stats?.mtimeMs || 0));
+    let previous = {};
+    try { previous = JSON.parse(latestTerminalQualityAudit.get(action, fullPath)?.details_json || '{}'); } catch (_) {}
+    if (previous.size === size && previous.mtime === mtime && previous.totalPages === count) return false;
+    return recordHistory({ category:'image', action, origin, series, filePath:fullPath,
+        summary:kind === 'empty' ? `Found a CBZ with no chapter images: ${path.basename(fullPath)}.` :
+            `Every chapter image in ${path.basename(fullPath)} matches the blacklist (${count} page(s)).`,
+        details:{ totalPages:count, source, size, mtime } });
 }
 
 function resolveFileIssue(filePath) {
@@ -2697,7 +2821,7 @@ function autoMapExactLibraryTitles(sourceSeries, destinationSeries) {
 
 function clearQcIssueFlag(filePath, issueName) {
     const resolved = path.resolve(filePath);
-    const row = qcDb.prepare('SELECT size, mtime, issues, reason FROM qc_cache WHERE path=?').get(resolved);
+    const row = qcDb.prepare('SELECT size, mtime, issues, reason, core_issues FROM qc_cache WHERE path=?').get(resolved);
     if (!row) return;
     let issues = [];
     try { issues = JSON.parse(row.issues || '[]'); } catch (_) {}
@@ -2711,8 +2835,17 @@ function clearQcIssueFlag(filePath, issueName) {
         qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(resolved);
         return;
     }
-    qcDb.prepare(`UPDATE qc_cache SET size=?, mtime=?, issues=?, has_issues=?, scanned_at=?, parser_version=? WHERE path=?`)
-        .run(stats.size, Math.floor(stats.mtimeMs), JSON.stringify(remaining), remaining.length ? 1 : 0, new Date().toISOString(), QC_ANALYSIS_VERSION, resolved);
+
+    const segmented = require('./utils/qc-segmented-cache');
+    let rawCore = null;
+    try { if (row.core_issues !== null) rawCore = JSON.parse(row.core_issues).filter(item => item !== issueName); } catch (_) {}
+    qcDb.prepare(`UPDATE qc_cache SET size=?, mtime=?, issues=?, has_issues=?, scanned_at=?, parser_version=?, core_issues=? WHERE path=?`)
+        .run(stats.size, Math.floor(stats.mtimeMs), JSON.stringify(remaining), remaining.length ? 1 : 0,
+            new Date().toISOString(), QC_ANALYSIS_VERSION,rawCore ? JSON.stringify(rawCore) : null,resolved);
+    if (segmented.PAGE_ISSUES.has(issueName)) {
+        qcDb.prepare('DELETE FROM qc_page_analysis WHERE path=?').run(resolved);
+        qcDb.prepare('DELETE FROM qc_blacklist_matches WHERE path=?').run(resolved);
+    }
 }
 
 function findMappedTargetForSourceFile(filePath) {
@@ -2803,9 +2936,9 @@ async function buildChapterIndex(targetPath, targetSeriesName) {
     return lookup;
 }
 
-async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPath, targetSeriesName, chapter, sourceDirectory) {
+async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPath, targetSeriesName, chapter, sourceDirectory, sourceQuality = null) {
     const existingDirectory = await zip.readZipDirectory(existingFile);
-    const comparison = await zip.compareImageCoverage(sourceFile, sourceDirectory, existingFile, existingDirectory);
+    const comparison = await zip.compareImageCoverage(sourceFile, sourceDirectory, existingFile, existingDirectory, { sourceQuality });
     const { destRoot, sourceRoot } = getRoots();
 
     if (comparison.relation === 'source_superset') {
@@ -2824,8 +2957,11 @@ async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPa
             await fs.move(sourceFile, canonicalPath, { overwrite: false });
         } catch (error) {
             if (!(await fs.pathExists(existingFile)) && await fs.pathExists(recovered.backupPath)) {
-                await fs.move(recovered.backupPath, existingFile, { overwrite: false }).catch(() => {});
-                db.prepare("UPDATE recovery_items SET status='restored_after_error' WHERE id=?").run(recovered.id);
+                try { await restoreArchivedCopyAfterFailure(recovered); }
+                catch (rollbackError) {
+                    log(`[RECOVERY] CRITICAL: Could not roll back failed upgrade; previous CBZ remains in Recovery #${recovered.id}: ${rollbackError.message}`, 'ERROR');
+                    throw new Error(`Upgrade failed: ${error.message}. Previous version is preserved in Recovery #${recovered.id}; rollback also failed: ${rollbackError.message}`, {cause:error});
+                }
             }
             throw error;
         }
@@ -2884,12 +3020,12 @@ async function applyComicInfoUpdateToArchive(filePath, series, parsed = null, { 
     return { changed: true, policy: 'update', result, recoveryId: snapshot?.id || null };
 }
 
-async function applyComicInfoPolicyToIncoming(filePath, series, parsed = null) {
+async function applyComicInfoPolicyToIncoming(filePath, series, parsed = null, { generatedArchive = false } = {}) {
     const policy = getComicInfoPolicy(series);
     if (policy === 'leave') return { changed: false, policy };
     const current = await zip.readComicInfoText(filePath);
     const { destRoot } = getRoots();
-    const isExistingLibraryArchive = Boolean(destRoot && isWithin(destRoot, path.resolve(filePath)));
+    const isExistingLibraryArchive = !generatedArchive && Boolean(destRoot && isWithin(destRoot, path.resolve(filePath)));
     if (policy === 'remove') {
         if (!current.exists) return { changed: false, policy };
         if (isExistingLibraryArchive) await createRecoverySnapshotForPath(filePath, series);
@@ -2918,6 +3054,1040 @@ function trackPipelineQcCandidate(candidate) {
     if (pipelinePromise && candidate) pipelineQcCandidates.add(path.resolve(candidate));
 }
 
+async function removeVerifiedImagePages(filePath, series, inspection, { mode, automaticQcActions = null, selectedEntries = null, manualChoices = null, manualVerified = false } = {}) {
+
+    const assertAuthorized = () => {
+        if (!mayRemoveImagePages({ mode, readSetting: getSetting, automaticQcActions })) {
+            throw new Error('Page removal is not authorized by the current Automatic QC handling choices. No pages were deleted.');
+        }
+    };
+    assertAuthorized();
+    const assertCurrentImageLists = () => {
+        if (inspection.imageListRevision !== currentBlacklistRevision() ||
+            (inspection.imageFamilyRevision != null && inspection.imageFamilyRevision !== currentImageFamilyRevision())) {
+            throw new Error('The image blacklist, whitelist, or visual matching rules changed after inspection. Recheck this CBZ before page removal.');
+        }
+    };
+    assertCurrentImageLists();
+    if (mode !== 'attention' && !inspection.duplicates.length && !inspection.blanks.length) throw new Error('There are no verified removable page candidates.');
+    const before = await fs.stat(filePath);
+    if (before.size !== inspection.size || before.mtimeMs !== inspection.mtimeMs) throw new Error('The chapter changed after inspection. Recheck before removing pages.');
+    const directory = await zip.readZipDirectory(filePath);
+    const current = directory.entries;
+    if (inspection.removable.some(index => !current.some(entry => entry.index === index))) throw new Error('The page list changed.');
+    const currentPlan = (quality = inspection, archive = directory) => {
+        const live = mode === 'automatic' ? getAutomaticQcActions(getSetting) : null;
+
+        if (mode === 'automatic' && (!automaticQcActions || [
+            'removeDuplicatePages', 'removeBlankPages',
+            'duplicateKeepConsecutive', 'duplicateRemoveNonAdjacent', 'duplicateRemoveBookends',
+            'blankFirstOnly', 'noReviewDuplicates', 'noReviewBlanks'
+        ].some(key => live[key] !== automaticQcActions[key]))) {
+            throw new Error('Automatic QC handling settings changed during this operation. Recheck the CBZ before page cleanup.');
+        }
+        return planImagePageRemoval(quality, archive, {
+            mode, selectedEntries, manualChoices, manualVerified,
+            allowVisualBlacklistReview: mode === 'attention',
+            allowDuplicates: Boolean(live?.removeDuplicatePages && automaticQcActions?.removeDuplicatePages),
+            allowBlanks: Boolean(live?.removeBlankPages && automaticQcActions?.removeBlankPages),
+            duplicateKeepConsecutive: Boolean(live?.duplicateKeepConsecutive),
+            duplicateRemoveNonAdjacent: Boolean(live?.duplicateRemoveNonAdjacent),
+            duplicateRemoveBookends: Boolean(live?.duplicateRemoveBookends),
+            blankFirstOnly: Boolean(live?.blankFirstOnly),
+            noReviewDuplicates: Boolean(live?.noReviewDuplicates && automaticQcActions?.noReviewDuplicates),
+            noReviewBlanks: Boolean(live?.noReviewBlanks && automaticQcActions?.noReviewBlanks)
+        });
+    };
+    const chosen = currentPlan();
+    const actualPages = zip.imageEntries(directory, { includeUnsupported: true });
+    const emptiesChapter = chosen.length === actualPages.length;
+
+    const snapshot = await createRecoverySnapshotForPath(filePath, series, 'image-cleanup');
+    try {
+        const afterSnapshot = await fs.stat(filePath);
+        if (afterSnapshot.size !== inspection.size || afterSnapshot.mtimeMs !== inspection.mtimeMs) {
+            throw new Error('The chapter changed while its Recovery copy was being made. No pages were removed.');
+        }
+        assertAuthorized();
+        assertCurrentImageLists();
+        if (JSON.stringify(chosen) !== JSON.stringify(currentPlan()))
+            throw new Error('Automatic QC handling changed during Recovery backup. No pages were removed.');
+        const changed = await zip.deleteImageEntriesInPlace(filePath, chosen, { allowEmpty: emptiesChapter });
+        qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(path.resolve(filePath));
+        const { destRoot } = getRoots();
+        if (destRoot && isWithin(destRoot, filePath)) {
+            await scanLibrarySeriesDirectory(series).catch(error => log(`[IMAGE CLEANUP] Inventory refresh failed: ${error.message}`, 'WARN'));
+        }
+        const manuallyVerifiedVisualMatches = mode === 'attention' && manualVerified === true &&
+            [...inspection.duplicates, ...(inspection.blacklisted || [])]
+                .some(page => page.matchType === 'visual' && chosen.includes(page.index));
+        recordHistory({ category: 'image', action: 'image_pages_removed', origin: mode === 'attention' ? 'manual' : 'automatic', series, filePath,
+            recoveryId: snapshot.id, summary: `Removed ${changed.removed} selected image page(s) from ${path.basename(filePath)}; saved original to Recovery #${snapshot.id}.${changed.noChapterImagesRemain ? ' The CBZ now contains no chapter images and remains in active storage for bad-CBZ review.' : ''}`,
+            details: { removedPages: changed.names, backupId: snapshot.id,
+                handling: mode === 'automatic' ? {
+                    duplicatePages: Boolean(automaticQcActions?.removeDuplicatePages),
+                    duplicateKeepConsecutive: Boolean(automaticQcActions?.duplicateKeepConsecutive),
+                    duplicateRemoveNonAdjacent: Boolean(automaticQcActions?.duplicateRemoveNonAdjacent),
+                    duplicateRemoveBookends: Boolean(automaticQcActions?.duplicateRemoveBookends),
+                    blankPages: Boolean(automaticQcActions?.removeBlankPages),
+                    blankScope: automaticQcActions?.blankFirstOnly ? 'first' : 'all',
+                    noReviewDuplicates: Boolean(automaticQcActions?.noReviewDuplicates),
+                    noReviewBlanks: Boolean(automaticQcActions?.noReviewBlanks)
+                } : { manual: true },
+                manuallyVerifiedVisualMatches,
+                noChapterImagesRemain: Boolean(changed.noChapterImagesRemain),
+                resultClassification: changed.noChapterImagesRemain ? 'empty_image_chapter' : null } });
+        if (changed.noChapterImagesRemain) {
+            const after = await fs.stat(filePath);
+            recordTerminalQualityDetected(filePath, series, 'empty', 0,
+                'image_page_cleanup', mode === 'attention' ? 'manual' : 'automatic', after);
+            log(`[IMAGE CLEANUP] ${path.basename(filePath)} now contains no chapter images after ${changed.removed} explicitly selected page removals. Original saved to Recovery #${snapshot.id}; the active CBZ remains for QC classification.`, 'WARN');
+        }
+        return { ...changed, recoveryId: snapshot.id };
+    } catch (error) {
+
+        throw error;
+    }
+}
+
+async function archiveEmptyChapter(filePath, series, inspection, actions) {
+    if (!mayArchiveEmptyCbz({inspection,actions,readSetting:getSetting})) return null;
+    const absolute=path.resolve(filePath);
+    const {sourceRoot,destRoot}=getRoots();
+    const recoveryRoot=destRoot && path.join(path.resolve(destRoot),'.panelkeeper-recovery');
+    const insideLibrary=Boolean(destRoot && isWithin(destRoot,absolute));
+    const insideDownloads=Boolean(sourceRoot && isWithin(sourceRoot,absolute));
+    if ((!insideLibrary && !insideDownloads) ||
+        (recoveryRoot && isWithin(recoveryRoot,absolute)) ||
+        path.extname(absolute).toLowerCase() !== '.cbz') return null;
+
+    const stillUnreviewed=()=>{
+        const issue=db.prepare("SELECT 1 FROM file_issues WHERE path=? AND status='pending' LIMIT 1").get(absolute);
+        const conflict=db.prepare("SELECT 1 FROM pending_conflicts WHERE status='pending' AND (source_path=? OR destination_path=?) LIMIT 1").get(absolute,absolute);
+        return !issue && !conflict;
+    };
+    if (!stillUnreviewed()) return null;
+    const actual=await fs.realpath(absolute);
+    const trustedRoots=await Promise.all([sourceRoot,destRoot].filter(Boolean)
+        .map(root=>fs.realpath(root).catch(()=>null)));
+    if (!trustedRoots.some(root=>root && isWithin(root,actual) && !samePath(root,actual))) return null;
+    const inspected=await inspectPageQualityForPath(absolute);
+    if (!mayArchiveEmptyCbz({inspection:inspected,actions,readSetting:getSetting}) || !stillUnreviewed()) return null;
+    const before=await fs.stat(absolute);
+    if (inspected.size!==before.size || inspected.mtimeMs!==before.mtimeMs) return null;
+
+    const moved=await createRecoveryForPath(absolute,series,'available',{
+        origin:'automatic',action:'empty_chapter_archived',recoveryKind:'empty-chapter',
+        reason:'No usable chapter image pages remain in the CBZ; the independently enabled Empty CBZ action moved it to Recovery',
+        issueKind:'empty_image_chapter',
+        details:{totalPages:0,automaticQc:true,handling:{archiveEmptyCbz:true},recoveryPreservesOriginal:true}
+    },()=>{
+        const current=fs.statSync(absolute);
+        return current.size===before.size && current.mtimeMs===before.mtimeMs &&
+            stillUnreviewed() && mayArchiveEmptyCbz({inspection:inspected,actions,readSetting:getSetting});
+    });
+    qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(absolute);
+    if (insideLibrary) await scanLibrarySeriesDirectory(series).catch(error=>
+        log(`[QC EMPTY] Inventory refresh failed: ${error.message}`,'WARN'));
+    log(`[QC EMPTY → RECOVERY #${moved.id}] ${path.basename(absolute)} had no chapter images.`, 'WARN');
+    return moved;
+}
+
+async function archiveCompletelyBrokenChapter(filePath, series, inspection, actions) {
+    if (!mayArchiveAllBrokenPages({ inspection, actions, readSetting: getSetting })) return null;
+    const absolute = path.resolve(filePath);
+    const { sourceRoot, destRoot } = getRoots();
+    const recoveryRoot = destRoot && path.join(path.resolve(destRoot), '.panelkeeper-recovery');
+    const insideLibrary = Boolean(destRoot && isWithin(destRoot, absolute));
+    const insideDownloads = Boolean(sourceRoot && isWithin(sourceRoot, absolute));
+    if (!(insideLibrary || insideDownloads) ||
+        (recoveryRoot && isWithin(recoveryRoot, absolute)) ||
+        path.extname(absolute).toLowerCase() !== '.cbz') return null;
+    const actualPath = await fs.realpath(absolute);
+    const trustedRoots = await Promise.all([sourceRoot, destRoot].filter(Boolean)
+        .map(root => fs.realpath(root).catch(() => null)));
+    if (!trustedRoots.some(root => root && isWithin(root, actualPath) && !samePath(root, actualPath))) return null;
+    const checked = await inspectPageQualityForPath(absolute);
+    if (!mayArchiveAllBrokenPages({ inspection: checked, actions, readSetting: getSetting })) return null;
+    const current = await fs.stat(absolute);
+    if (checked.size !== current.size || checked.mtimeMs !== current.mtimeMs ||
+        !mayArchiveAllBrokenPages({ inspection: checked, actions, readSetting: getSetting })) return null;
+    const active = getAutomaticQcActions(getSetting);
+    const decision = brokenRecoveryDecision({inspection:checked,actions,readSetting:getSetting});
+    if (!decision.eligible) return null;
+    const partial = decision.kind !== 'all';
+    const selectedScope = active.brokenAnyPage && actions?.brokenAnyPage ? 'any' : 'all';
+    const noReviewEnabled = Boolean(active.noReviewBroken && actions?.noReviewBroken);
+    const recoveryKind = !partial ? 'all-broken-pages' : decision.noReviewApplied ? 'broken-pages-no-review' : 'broken-pages-any';
+    const recoveryAction = !partial ? 'all_broken_pages_archived' : decision.noReviewApplied
+        ? 'damaged_chapter_no_review_archived' : 'damaged_chapter_auto_archived';
+    const why = decision.kind==='all' ? 'every page is broken' : decision.kind==='majority'
+        ? 'most chapter pages are broken' : decision.kind==='interior' ? 'a broken page is inside the chapter'
+        : 'the selected no-review setting allows edge-only damage';
+    const moved = await createRecoveryForPath(absolute, series, 'available', {
+        origin:'automatic', action:recoveryAction, recoveryKind,
+        reason:`${checked.broken.length} of ${checked.total} pages confirmed broken (${why}); Automatic QC archived the intact CBZ`,
+        issueKind:'broken_image_page',
+        details:{ brokenPages:checked.broken.length,totalPages:checked.total,automaticQc:true,
+            handling:{brokenScope:selectedScope,noReview:noReviewEnabled,noReviewApplied:decision.noReviewApplied,
+                decision:decision.kind}, recoveryPreservesOriginal:true }
+    }, () => {
+
+        const latest = fs.statSync(absolute);
+        return latest.size === checked.size && latest.mtimeMs === checked.mtimeMs &&
+            mayArchiveAllBrokenPages({ inspection: checked, actions, readSetting: getSetting });
+    });
+    qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(absolute);
+    resolveFileIssue(absolute);
+    if (insideLibrary) await scanLibrarySeriesDirectory(series).catch(error =>
+        log(`[QC BROKEN PAGES] Inventory refresh failed: ${error.message}`, 'WARN'));
+    log(`[QC BROKEN → RECOVERY #${moved.id}] ${path.basename(absolute)}: ${checked.broken.length}/${checked.total} broken chapter page(s).`, 'WARN');
+    queueBrokenRecoveryAlert(series);
+    return moved;
+}
+
+const STUDIO_INTENTS = new Set(['undecided','merge_split','page_edit']);
+async function addStudioQueueItems(items) {
+    if (!Array.isArray(items) || !items.length || items.length > 100)
+        throw new Error('Select between 1 and 100 CBZ files to queue.');
+    const getNext = qcDb.prepare('SELECT COALESCE(MAX(sort_order),0)+1 AS next FROM qc_studio_queue');
+    const hasQueued = qcDb.prepare('SELECT id FROM qc_studio_queue WHERE path=?');
+    const insert = qcDb.prepare(`INSERT INTO qc_studio_queue
+        (path,origin,origin_id,series,intent,sort_order,file_size,file_mtime,queued_at)
+        VALUES (?,?,?,?,?,?,?,?,?)`);
+    let added = 0, existing = 0, failed = 0;
+    const errors = [];
+    for (const item of items) {
+        try {
+            const origin = String(item?.kind || '').toLowerCase();
+            let fullPath, originId;
+            if (origin === 'library') {
+                fullPath = resolveLibraryArchivePath(item?.id);
+                originId = fullPath;
+            } else if (origin === 'qc') {
+                fullPath = getQcInspectionTarget(item?.id).fullPath;
+                originId = fullPath;
+            } else if (origin === 'issue') {
+                const found = resolveIssueArchive(item?.id);
+                fullPath = found.fullPath;
+                originId = String(Number(item.id));
+            } else throw new Error('Only library and active image-review CBZs can be queued.');
+            if (path.extname(fullPath).toLowerCase() !== '.cbz') throw new Error('Only CBZ files can enter Studio.');
+            const {sourceRoot,destRoot} = getRoots();
+            const allowed = [sourceRoot,destRoot].filter(Boolean);
+            if (!allowed.some(root => isWithin(root,fullPath) && !samePath(root,fullPath))) throw new Error('CBZ is outside configured storage.');
+            const actual = await fs.realpath(fullPath);
+            const roots = await Promise.all(allowed.map(root => fs.realpath(root).catch(()=>null)));
+            if (!roots.some(root => root && isWithin(root,actual) && !samePath(root,actual))) throw new Error('CBZ symlink resolves outside configured storage.');
+            const stat = await fs.stat(fullPath);
+            if (!stat.isFile()) throw new Error('CBZ file does not exist.');
+            if (hasQueued.get(fullPath)) { existing++; continue; }
+            const intent = STUDIO_INTENTS.has(item?.intent) ? item.intent : 'undecided';
+            insert.run(fullPath,origin,originId, inferSeriesForFilePath(fullPath)||'',intent,getNext.get().next,
+                stat.size,Math.floor(stat.mtimeMs),new Date().toISOString());
+            added++;
+        } catch (error) {
+            failed++;
+            if (errors.length < 8) errors.push(error.message);
+        }
+    }
+    if (!added && failed && !existing) throw new Error(errors[0] || 'No files could be queued.');
+    return {success:true,added,existing,failed,errors};
+}
+async function listStudioQueue({ page=0, limit=100 }={}) {
+    const size=Math.min(100,Math.max(10,Number(limit)||100));
+    const total=qcDb.prepare('SELECT COUNT(*) AS count FROM qc_studio_queue').get().count;
+    const maxPage=Math.max(0,Math.ceil(total/size)-1);
+    const current=Math.max(0,Math.min(maxPage,Number(page)||0));
+    const rows=qcDb.prepare('SELECT * FROM qc_studio_queue ORDER BY sort_order,id LIMIT ? OFFSET ?')
+        .all(size,current*size);
+    const items=await Promise.all(rows.map(async row => {
+        const stat=await fs.stat(row.path).catch(()=>null);
+        return {...row,filename:path.basename(row.path),exists:Boolean(stat?.isFile()),
+            changed:Boolean(stat && (stat.size!==row.file_size || Math.floor(stat.mtimeMs)!==row.file_mtime))};
+    }));
+    return {items,total,page:current,pages:maxPage+1,limit:size};
+}
+function changeStudioQueueItem(id, {intent}={}) {
+    const key=Number(id);
+    if (!Number.isSafeInteger(key) || key<=0 || !STUDIO_INTENTS.has(intent)) throw new Error('Choose a valid Studio task.');
+    if (!qcDb.prepare('UPDATE qc_studio_queue SET intent=? WHERE id=?').run(intent,key).changes)
+        throw new Error('Studio queue item not found.');
+    return {success:true};
+}
+function moveStudioQueueItem(id, direction) {
+    const key=Number(id);if (!Number.isSafeInteger(key)||key<=0 || ![-1,1].includes(Number(direction))) throw new Error('Invalid queue position.');
+    return qcDb.transaction(() => {
+        const current=qcDb.prepare('SELECT id,sort_order FROM qc_studio_queue WHERE id=?').get(key);
+        if (!current) throw new Error('Studio queue item not found.');
+        const other=qcDb.prepare(`SELECT id,sort_order FROM qc_studio_queue
+            WHERE sort_order ${Number(direction)<0?'<':'>'} ? ORDER BY sort_order ${Number(direction)<0?'DESC':'ASC'} LIMIT 1`).get(current.sort_order);
+        if (!other) return {success:true,changed:false};
+        qcDb.prepare('UPDATE qc_studio_queue SET sort_order=? WHERE id=?').run(other.sort_order,key);
+        qcDb.prepare('UPDATE qc_studio_queue SET sort_order=? WHERE id=?').run(current.sort_order,other.id);
+        return {success:true,changed:true};
+    })();
+}
+function groupStudioQueueItems(ids, action='group') {
+    if (!Array.isArray(ids) || !ids.length || ids.length>100) throw new Error('Select queued chapters.');
+    const keys=[...new Set(ids.map(Number))];
+    if (keys.some(id=>!Number.isSafeInteger(id)||id<=0)) throw new Error('Invalid Studio selection.');
+    if (!['group','ungroup'].includes(action)) throw new Error('Invalid grouping operation.');
+    if (action==='group' && keys.length<2) throw new Error('Select at least two chapters to group for merging.');
+    return qcDb.transaction(() => {
+        const idsList=keys.map(()=>'?').join(',');
+        const found=qcDb.prepare(`SELECT id FROM qc_studio_queue WHERE id IN (${idsList})`).all(...keys);
+        if (found.length!==keys.length) throw new Error('Refresh Studio; some selected queue entries no longer exist.');
+        const groupId=action==='group' ? qcDb.prepare('SELECT COALESCE(MAX(group_id),0)+1 AS next FROM qc_studio_queue').get().next : null;
+        qcDb.prepare(`UPDATE qc_studio_queue SET group_id=?,intent=CASE WHEN ?='group' THEN 'merge_split' ELSE intent END
+            WHERE id IN (${idsList})`).run(groupId,action,...keys);
+        return {success:true,groupId,changed:keys.length};
+    })();
+}
+function removeStudioQueueItem(id) {
+    const key=Number(id);if (!Number.isSafeInteger(key)||key<=0) throw new Error('Invalid Studio queue item.');
+    if (!qcDb.prepare('DELETE FROM qc_studio_queue WHERE id=?').run(key).changes) throw new Error('Studio queue item not found.');
+    return {success:true};
+}
+
+let imageBlacklistCache = null;
+let imageWhitelistCache = null;
+let imageWhitelistVisualCache = null;
+let imageBlacklistVisualCache = null;
+
+function autoLinkLegacyImageVariants(list,rows) {
+    const table=list==='blacklist'?'qc_image_blacklist':'qc_image_whitelist';
+    const key=`${list}_family_backfill_v1`;
+    if (qcDb.prepare('SELECT value FROM qc_scan_control WHERE key=?').get(key)) return;
+    const index=new VisualWhitelistIndex(rows);
+    const changes=[];
+    if(index.entries.length<=2000) {
+        for(let i=1;i<index.entries.length;i++) {
+            const item=index.entries[i];
+
+            if(item.familyId!==item.id) continue;
+            for(let j=i-1;j>=0;j--) {
+                const prior=index.entries[j];
+                if(visualHashDistance(item.thumb.signature,prior.thumb.signature)>12) continue;
+                if(!conservativeSameImage(item.thumb,prior.thumb)) continue;
+                item.familyId=prior.familyId;
+                changes.push([prior.familyId,item.id]);
+                break;
+            }
+        }
+    }
+    qcDb.transaction(()=>{
+        const move=qcDb.prepare(`UPDATE ${table} SET family_id=? WHERE id=?`);
+        for(const [family,id] of changes) move.run(family,id);
+        qcDb.prepare('INSERT OR IGNORE INTO qc_scan_control (key,value) VALUES (?,?)').run(key,'1');
+        if(changes.length) {bumpImageFamilyRevision();bumpBlacklistRevision();}
+    })();
+    for(const row of rows) {
+        const match=changes.find(([,id])=>id===row.id);
+        if(match)row.family_id=match[0];
+    }
+    if(changes.length) recordHistory({category:'image',
+        action:list==='whitelist'?'image_whitelist_updated':'image_blacklist_updated',origin:'system',
+        summary:`Grouped ${changes.length} highly confident existing ${list} variant(s). No CBZ changed.`,
+        details:{linkedVariants:changes.length}});
+}
+async function whitelistVisualIndex() {
+    if (!imageWhitelistVisualCache) {
+        const build = (async () => {
+            const rows = qcDb.prepare(`SELECT id,family_id,visual_pixels,visual_signature,visual_ratio,
+                visual_insufficient,thumbnail FROM qc_image_whitelist ORDER BY id`).all();
+            const update = qcDb.prepare(`UPDATE qc_image_whitelist SET visual_pixels=?,visual_signature=?,
+                visual_ratio=?,visual_insufficient=? WHERE id=? AND visual_pixels IS NULL`);
+            for (const row of rows) {
+                if (row.visual_pixels && row.visual_signature) continue;
+
+                try {
+                    const record = serialiseWhitelistVisual(await thumbnailForPage(row.thumbnail,{includeRatio:true}));
+                    if (record) {
+                        update.run(record.pixels,record.signature,record.ratio,record.insufficient,row.id);
+                        row.visual_pixels = record.pixels;
+                        row.visual_signature = record.signature;
+                        row.visual_ratio = record.ratio;
+                        row.visual_insufficient = record.insufficient;
+                    }
+                } catch (_) {  }
+            }
+            autoLinkLegacyImageVariants('whitelist',rows);
+            return new VisualWhitelistIndex(rows);
+        })();
+        imageWhitelistVisualCache = build;
+        build.catch(() => { if (imageWhitelistVisualCache === build) imageWhitelistVisualCache = null; });
+    }
+    return imageWhitelistVisualCache;
+}
+
+async function blacklistVisualIndex() {
+    if (!imageBlacklistVisualCache) {
+        const build = (async () => {
+            const rows=qcDb.prepare(`SELECT id,family_id,visual_pixels,visual_signature,visual_ratio,
+                visual_insufficient,thumbnail FROM qc_image_blacklist ORDER BY id`).all();
+            const update=qcDb.prepare(`UPDATE qc_image_blacklist SET visual_pixels=?,visual_signature=?,
+                visual_ratio=?,visual_insufficient=? WHERE id=? AND visual_pixels IS NULL`);
+            for (const row of rows) {
+                if (row.visual_pixels && row.visual_signature) continue;
+                try {
+                    const record=serialiseWhitelistVisual(await thumbnailForPage(row.thumbnail,{includeRatio:true}));
+                    if (!record) continue;
+                    update.run(record.pixels,record.signature,record.ratio,record.insufficient,row.id);
+                    Object.assign(row,{visual_pixels:record.pixels,visual_signature:record.signature,
+                        visual_ratio:record.ratio,visual_insufficient:record.insufficient});
+                } catch (_) {  }
+            }
+            autoLinkLegacyImageVariants('blacklist',rows);
+            return new VisualWhitelistIndex(rows);
+        })();
+        imageBlacklistVisualCache=build;
+        build.catch(()=>{if(imageBlacklistVisualCache===build) imageBlacklistVisualCache=null;});
+    }
+    return imageBlacklistVisualCache;
+}
+
+function changeImageFamily(list,id,familyId) {
+    const table=list==='blacklist'?'qc_image_blacklist':list==='whitelist'?'qc_image_whitelist':null;
+    const key=Number(id),createNew=familyId==='new',target=Number(familyId);
+    if (!table || !Number.isSafeInteger(key) || key<=0 ||
+        (!createNew && (!Number.isSafeInteger(target)||target<=0)))
+        throw new Error('Choose a valid image family.');
+    const result=qcDb.transaction(()=>{
+        const image=qcDb.prepare(`SELECT id,family_id FROM ${table} WHERE id=?`).get(key);
+        const owner=createNew?null:qcDb.prepare(`SELECT id,family_id FROM ${table} WHERE id=?`).get(target);
+        if (!image || (!createNew && !owner)) throw new Error('Refresh Studio; the selected image is unavailable.');
+        const destination=createNew?key:owner.family_id||owner.id;
+        const oldFamily=image.family_id||image.id;
+        const otherCount=createNew?qcDb.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE family_id=? AND id<>?`).get(oldFamily,key).count:0;
+        if (destination===oldFamily && (!createNew || !otherCount))
+            return {success:true,changed:false,familyId:destination};
+        if (key===oldFamily) {
+            const remaining=qcDb.prepare(`SELECT id FROM ${table} WHERE family_id=? AND id<>? ORDER BY id LIMIT 1`).get(key,key);
+            if (remaining) qcDb.prepare(`UPDATE ${table} SET family_id=? WHERE family_id=? AND id<>?`)
+                .run(remaining.id,key,key);
+        }
+        qcDb.prepare(`UPDATE ${table} SET family_id=? WHERE id=?`).run(destination,key);
+        bumpImageFamilyRevision();
+        bumpBlacklistRevision();
+        return {success:true,changed:true,familyId:destination};
+    })();
+    if (result.changed) {
+        if (list==='whitelist') imageWhitelistVisualCache=null;
+        else imageBlacklistVisualCache=null;
+        recordHistory({category:'image',action:list==='whitelist'?'image_whitelist_updated':'image_blacklist_updated',
+            origin:'manual',summary:`${createNew?'Separated':'Linked'} Studio ${list} image #${key} ${createNew?'into its own family':`to variant family #${result.familyId}`}. No CBZ changed.`,
+            details:{imageId:key,familyId:result.familyId}});
+    }
+    return result;
+}
+function blacklistHashes() {
+    if (!imageBlacklistCache) imageBlacklistCache = new Map(qcDb.prepare('SELECT sha256,id FROM qc_image_blacklist').all().map(row => [row.sha256,row.id]));
+    return imageBlacklistCache;
+}
+function whitelistHashes() {
+    if (!imageWhitelistCache) imageWhitelistCache = new Map(qcDb.prepare('SELECT sha256,id FROM qc_image_whitelist').all().map(row => [row.sha256,row.id]));
+    return imageWhitelistCache;
+}
+
+function currentImageFamilyRevision() {
+    return Number(qcDb.prepare("SELECT value FROM qc_scan_control WHERE key='image_family_revision'").get()?.value||0);
+}
+function bumpImageFamilyRevision() {
+    qcDb.prepare(`INSERT INTO qc_scan_control (key,value) VALUES ('image_family_revision','1')
+        ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)`).run();
+}
+function currentBlacklistRevision() {
+    return Number(qcDb.prepare("SELECT value FROM qc_scan_control WHERE key='blacklist_revision'").get()?.value || 0);
+}
+function bumpBlacklistRevision(changedHash = null) {
+    qcDb.transaction(() => {
+        qcDb.prepare(`INSERT INTO qc_scan_control (key,value) VALUES ('blacklist_revision','1')
+            ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)`).run();
+        if (changedHash) qcDb.prepare('INSERT INTO qc_image_list_changes(revision,sha256) VALUES(?,?)')
+            .run(currentBlacklistRevision(),changedHash);
+    })();
+}
+function listBlacklistedImages() {
+    return qcDb.prepare(`SELECT id,sha256,category,label,source_path,source_entry,created_at,family_id,
+        (SELECT COUNT(*) FROM qc_image_blacklist v WHERE v.family_id=qc_image_blacklist.family_id) AS family_count
+        FROM qc_image_blacklist ORDER BY family_id DESC,id DESC`).all();
+}
+function blacklistedImageThumbnail(id) {
+    return qcDb.prepare('SELECT thumbnail FROM qc_image_blacklist WHERE id=?').get(Number(id))?.thumbnail || null;
+}
+function editBlacklistedImage(id, { label, category } = {}) {
+    const validCategory = ['ad','scanslator','other'].includes(category) ? category : null;
+    const title = String(label || '').trim().slice(0,120);
+    if (!validCategory) throw new Error('Choose a valid blacklist category.');
+    const prior = qcDb.prepare('SELECT id,category,label,source_path,source_entry FROM qc_image_blacklist WHERE id=?').get(Number(id));
+    const changes = qcDb.prepare('UPDATE qc_image_blacklist SET category=?,label=? WHERE id=?').run(validCategory,title,Number(id)).changes;
+    if (!changes) throw new Error('Blacklist entry not found.');
+    if (prior && (prior.category !== validCategory || prior.label !== title)) recordHistory({
+        category:'image',action:'image_blacklist_updated',origin:'manual',filePath:prior.source_path,
+        summary:`Updated Studio blacklist #${prior.id} (${validCategory}). No CBZ changed.`,
+        details:{blacklistId:prior.id,sourceEntry:prior.source_entry,beforeCategory:prior.category,afterCategory:validCategory}
+    });
+    return {success:true};
+}
+function deleteBlacklistedImage(id) {
+    const prior = qcDb.prepare('SELECT id,sha256,category,label,source_path,source_entry,family_id FROM qc_image_blacklist WHERE id=?').get(Number(id));
+    const changes = qcDb.transaction(()=>{
+        const replacement=qcDb.prepare('SELECT id FROM qc_image_blacklist WHERE family_id=? AND id<>? ORDER BY id LIMIT 1').get(prior?.family_id||Number(id),Number(id));
+        if (replacement && (prior?.family_id||Number(id))===Number(id))
+            qcDb.prepare('UPDATE qc_image_blacklist SET family_id=? WHERE family_id=?').run(replacement.id,Number(id));
+        return qcDb.prepare('DELETE FROM qc_image_blacklist WHERE id=?').run(Number(id)).changes;
+    })();
+    imageBlacklistVisualCache = null;
+    if (!changes) throw new Error('Blacklist entry not found.');
+    bumpImageFamilyRevision();
+    imageBlacklistCache = null;
+    bumpBlacklistRevision(prior?.sha256);
+    if (prior) recordHistory({category:'image',action:'image_blacklist_removed',origin:'manual',
+        filePath:prior.source_path,summary:`Removed Studio blacklist #${prior.id} (${prior.category}); previously edited CBZs are unchanged.`,
+        details:{blacklistId:prior.id,sourceEntry:prior.source_entry,category:prior.category}});
+    return {success:true};
+}
+async function addBlacklistedImagePage({kind,id,entryIndex,side,category = 'ad'} = {}) {
+    if (!['issue','library','recovery','conflict'].includes(kind) || !['ad','scanslator','other'].includes(category)) throw new Error('Invalid blacklist source or category.');
+    let filePath;
+    let comparison = false;
+    if (kind === 'issue') filePath = resolveIssueArchive(id).fullPath;
+    else if (kind === 'library') filePath = resolveLibraryArchivePath(id);
+    else if (kind === 'recovery') filePath = resolveRecoveryArchive(id).fullPath;
+    else {
+        const conflict = db.prepare("SELECT * FROM pending_conflicts WHERE id=? AND status='pending'").get(Number(id));
+        if (!conflict || !['source','library'].includes(side)) throw new Error('Comparison no longer available.');
+        filePath = path.resolve(side === 'source' ? conflict.source_path : conflict.destination_path);
+        comparison = true;
+    }
+    const {sourceRoot,destRoot} = getRoots();
+    const knownRoots = [sourceRoot,destRoot].filter(Boolean);
+    if (path.extname(filePath).toLowerCase() !== '.cbz' || !knownRoots.some(root => isWithin(root,filePath)) || !await fs.pathExists(filePath)) throw new Error('Page source is outside the configured library or Downloads storage.');
+    const resolvedFile = await fs.realpath(filePath);
+    const resolvedRoots = await Promise.all(knownRoots.map(root => fs.realpath(root).catch(()=>null)));
+    if (!resolvedRoots.some(root => root && isWithin(root,resolvedFile) && !samePath(root,resolvedFile))) throw new Error('Page source resolves outside configured storage.');
+    const directory = await zip.readZipDirectory(filePath);
+    const entries = comparison ? zip.previewImageEntries(directory) : zip.imageEntries(directory,{includeManaged:true,includeUnsupported:true});
+    const index = Number(entryIndex);
+    if (!Number.isSafeInteger(index) || index < 0) throw new Error('Choose one page.');
+    const entry = comparison ? entries[index] : entries.find(item=>item.index===index);
+    if (!entry || zip.isManagedFirstImage(entry.name) || entry.uncompressedSize > 60*1024*1024) throw new Error('Managed covers and oversized or missing pages cannot be blacklisted.');
+    const ext = path.posix.extname(entry.name).toLowerCase();
+    if (!['.jpg','.jpeg','.png','.webp','.gif','.avif','.bmp'].includes(ext)) throw new Error('This image format cannot be added to the blacklist yet.');
+    const bytes = await pageQuality.extractPage(filePath,entry);
+    const sha256 = require('crypto').createHash('sha256').update(bytes).digest('hex');
+    if (qcDb.prepare('SELECT id FROM qc_image_whitelist WHERE sha256=?').get(sha256))
+        throw new Error('This image is whitelisted. Remove it from the whitelist before blacklisting.');
+    const present = qcDb.prepare('SELECT id FROM qc_image_blacklist WHERE sha256=?').get(sha256);
+    if (present) return { success:true, existing:true, id:present.id };
+
+    const imageThumb=await thumbnailForPage(bytes,{includeRatio:true});
+    if ((await whitelistVisualIndex()).match(imageThumb))
+        throw new Error('This image visually matches an approved whitelist image. Review the lists before blacklisting.');
+    const relatedBlacklistId=(await blacklistVisualIndex()).match(imageThumb);
+    const relatedBlacklistFamily=relatedBlacklistId ? qcDb.prepare('SELECT family_id FROM qc_image_blacklist WHERE id=?').get(relatedBlacklistId)?.family_id : null;
+    const visual=serialiseWhitelistVisual(imageThumb);
+
+    const thumbnail = await sharp(bytes,{failOn:'error',limitInputPixels:160000000,animated:false})
+        .rotate().resize({width:300,height:420,fit:'inside',withoutEnlargement:true}).webp({quality:75}).toBuffer();
+    if (thumbnail.length > 256*1024) throw new Error('Blacklist thumbnail exceeds the storage limit.');
+    const label = path.posix.basename(entry.name).slice(0,120);
+    const saved = qcDb.transaction(() => {
+        if (qcDb.prepare('SELECT id FROM qc_image_whitelist WHERE sha256=?').get(sha256))
+            throw new Error('This image is whitelisted. Remove it from the whitelist before blacklisting.');
+        return qcDb.prepare(`INSERT OR IGNORE INTO qc_image_blacklist (sha256,category,label,source_path,source_entry,thumbnail,created_at,visual_pixels,visual_signature,visual_ratio,visual_insufficient,family_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(sha256,category,label,filePath,entry.name,thumbnail,new Date().toISOString(),
+                visual?.pixels||null,visual?.signature||null,visual?.ratio||null,visual?.insufficient||0,relatedBlacklistFamily||null);
+    })();
+    if (!saved.changes) return {success:true,existing:true,id:qcDb.prepare('SELECT id FROM qc_image_blacklist WHERE sha256=?').get(sha256)?.id};
+    if (!relatedBlacklistFamily) qcDb.prepare('UPDATE qc_image_blacklist SET family_id=id WHERE id=?').run(Number(saved.lastInsertRowid));
+    imageBlacklistCache = null;
+    imageBlacklistVisualCache = null;
+
+    bumpBlacklistRevision(sha256);
+    recordHistory({category:'image',action:'image_blacklisted',origin:'manual',filePath,
+        summary:`Added a verified page to the Studio blacklist (${category}). No chapter was changed.`,
+        details:{entry:entry.name,blacklistId:Number(saved.lastInsertRowid)}});
+    return {success:true,id:Number(saved.lastInsertRowid),existing:false,variantOf:relatedBlacklistFamily||null};
+}
+
+function listWhitelistedImages() {
+    return qcDb.prepare(`SELECT id,sha256,label,source_path,source_entry,created_at,family_id,
+        (SELECT COUNT(*) FROM qc_image_whitelist v WHERE v.family_id=qc_image_whitelist.family_id) AS family_count
+        FROM qc_image_whitelist ORDER BY family_id DESC,id DESC`).all();
+}
+function whitelistedImageThumbnail(id) {
+    return qcDb.prepare('SELECT thumbnail FROM qc_image_whitelist WHERE id=?').get(Number(id))?.thumbnail || null;
+}
+function editWhitelistedImage(id, {label} = {}) {
+    const title = String(label || '').trim().slice(0,120);
+    const prior = qcDb.prepare('SELECT id,label,source_path,source_entry FROM qc_image_whitelist WHERE id=?').get(Number(id));
+    if (!prior) throw new Error('Whitelist entry not found.');
+    qcDb.prepare('UPDATE qc_image_whitelist SET label=? WHERE id=?').run(title,Number(id));
+    if (prior.label !== title) recordHistory({category:'image',action:'image_whitelist_updated',origin:'manual',
+        filePath:prior.source_path,summary:`Updated Studio whitelist #${prior.id}. No CBZ changed.`,
+        details:{whitelistId:prior.id,sourceEntry:prior.source_entry}});
+    return {success:true};
+}
+function deleteWhitelistedImage(id) {
+    const prior = qcDb.prepare('SELECT id,sha256,source_path,source_entry FROM qc_image_whitelist WHERE id=?').get(Number(id));
+    if (!prior) throw new Error('Whitelist entry not found.');
+    qcDb.transaction(()=>{
+        const fam=qcDb.prepare('SELECT family_id FROM qc_image_whitelist WHERE id=?').get(Number(id))?.family_id;
+        if (fam===Number(id)) {
+            const replacement=qcDb.prepare('SELECT id FROM qc_image_whitelist WHERE family_id=? AND id<>? ORDER BY id LIMIT 1').get(fam,Number(id));
+            if (replacement) qcDb.prepare('UPDATE qc_image_whitelist SET family_id=? WHERE family_id=?').run(replacement.id,fam);
+        }
+        qcDb.prepare('DELETE FROM qc_image_whitelist WHERE id=?').run(Number(id));
+    })();
+    imageWhitelistCache = null;
+    imageWhitelistVisualCache = null;
+    bumpImageFamilyRevision();
+    bumpBlacklistRevision(prior.sha256);
+    recordHistory({category:'image',action:'image_whitelist_removed',origin:'manual',filePath:prior.source_path,
+        summary:`Removed Studio whitelist #${prior.id}. Repeated images may be flagged again; CBZ unchanged.`,
+        details:{whitelistId:prior.id,sourceEntry:prior.source_entry}});
+    return {success:true};
+}
+async function addWhitelistedImagePage({kind,id,entryIndex,side} = {}) {
+    if (!['issue','library','recovery','conflict'].includes(kind)) throw new Error('Invalid whitelist source.');
+    let filePath;
+    let comparison = false;
+    if (kind === 'issue') filePath = resolveIssueArchive(id).fullPath;
+    else if (kind === 'library') filePath = resolveLibraryArchivePath(id);
+    else if (kind === 'recovery') filePath = resolveRecoveryArchive(id).fullPath;
+    else {
+        const conflict = db.prepare("SELECT * FROM pending_conflicts WHERE id=? AND status='pending'").get(Number(id));
+        if (!conflict || !['source','library'].includes(side)) throw new Error('Comparison no longer available.');
+        filePath = path.resolve(side === 'source' ? conflict.source_path : conflict.destination_path);
+        comparison = true;
+    }
+    const {sourceRoot,destRoot} = getRoots();
+    const knownRoots = [sourceRoot,destRoot].filter(Boolean);
+    if (path.extname(filePath).toLowerCase() !== '.cbz' || !knownRoots.some(root => isWithin(root,filePath)) || !await fs.pathExists(filePath)) throw new Error('Page source is outside the configured library or Downloads storage.');
+    const resolvedFile = await fs.realpath(filePath);
+    const resolvedRoots = await Promise.all(knownRoots.map(root => fs.realpath(root).catch(()=>null)));
+    if (!resolvedRoots.some(root => root && isWithin(root,resolvedFile) && !samePath(root,resolvedFile))) throw new Error('Page source resolves outside configured storage.');
+    const directory = await zip.readZipDirectory(filePath);
+    const entries = comparison ? zip.previewImageEntries(directory) : zip.imageEntries(directory,{includeManaged:true,includeUnsupported:true});
+    const index = Number(entryIndex);
+    if (!Number.isSafeInteger(index) || index < 0) throw new Error('Choose one page.');
+    const entry = comparison ? entries[index] : entries.find(item=>item.index===index);
+    if (!entry || zip.isManagedFirstImage(entry.name) || entry.uncompressedSize > 60*1024*1024) throw new Error('Managed covers and oversized or missing pages cannot be whitelisted.');
+    const ext = path.posix.extname(entry.name).toLowerCase();
+    if (!['.jpg','.jpeg','.png','.webp','.gif','.avif','.bmp'].includes(ext)) throw new Error('This image format cannot be added to the whitelist yet.');
+    const bytes = await pageQuality.extractPage(filePath,entry);
+    const sha256 = require('crypto').createHash('sha256').update(bytes).digest('hex');
+    if (qcDb.prepare('SELECT id FROM qc_image_blacklist WHERE sha256=?').get(sha256))
+        throw new Error('This image is blacklisted. Remove it from the blacklist before whitelisting.');
+    const present = qcDb.prepare('SELECT id FROM qc_image_whitelist WHERE sha256=?').get(sha256);
+    if (present) return { success:true, existing:true, id:present.id };
+
+    const approvalThumb = await thumbnailForPage(bytes,{includeRatio:true});
+    if ((await blacklistVisualIndex()).match(approvalThumb))
+        throw new Error('This image visually matches an existing blacklist entry. Review the lists before whitelisting.');
+    const existingVisualId = (await whitelistVisualIndex()).match(approvalThumb);
+    const familyId=existingVisualId ? qcDb.prepare('SELECT family_id FROM qc_image_whitelist WHERE id=?').get(existingVisualId)?.family_id : null;
+
+    const visual = serialiseWhitelistVisual(approvalThumb);
+    if (!visual) throw new Error('Unable to validate the approved page for visual matching.');
+
+    const thumbnail = await sharp(bytes,{failOn:'error',limitInputPixels:160000000,animated:false})
+        .rotate().resize({width:300,height:420,fit:'inside',withoutEnlargement:true}).webp({quality:75}).toBuffer();
+    if (thumbnail.length > 256*1024) throw new Error('Whitelist thumbnail exceeds the storage limit.');
+    const label = path.posix.basename(entry.name).slice(0,120);
+    const saved = qcDb.transaction(() => {
+        if (qcDb.prepare('SELECT id FROM qc_image_blacklist WHERE sha256=?').get(sha256))
+            throw new Error('This image is blacklisted. Remove it from the blacklist before whitelisting.');
+        return qcDb.prepare(`INSERT OR IGNORE INTO qc_image_whitelist
+            (sha256,label,source_path,source_entry,thumbnail,visual_pixels,visual_signature,
+             visual_ratio,visual_insufficient,created_at,family_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+            .run(sha256,label,filePath,entry.name,thumbnail,visual.pixels,visual.signature,
+                visual.ratio,visual.insufficient,new Date().toISOString(),familyId||null);
+    })();
+    if (!saved.changes) return {success:true,existing:true,id:qcDb.prepare('SELECT id FROM qc_image_whitelist WHERE sha256=?').get(sha256)?.id};
+    if (!familyId) qcDb.prepare('UPDATE qc_image_whitelist SET family_id=id WHERE id=?').run(Number(saved.lastInsertRowid));
+    imageWhitelistCache = null;
+    imageWhitelistVisualCache = null;
+
+    bumpBlacklistRevision(sha256);
+    recordHistory({category:'image',action:'image_whitelisted',origin:'manual',filePath,
+        summary:`Added a verified page to the Studio whitelist. No chapter was changed.`,
+        details:{entry:entry.name,whitelistId:Number(saved.lastInsertRowid)}});
+    return {success:true,id:Number(saved.lastInsertRowid),existing:false,variantOf:familyId||null};
+}
+
+function queueRecheckedBlacklistAttention(issueId, filePath, inspection) {
+    const target = path.resolve(String(filePath || ''));
+    const { sourceRoot, destRoot } = getRoots();
+    const inLibrary = Boolean(destRoot && isWithin(destRoot,target) && !samePath(destRoot,target));
+    const inDownloads = Boolean(sourceRoot && isWithin(sourceRoot,target) && !samePath(sourceRoot,target));
+    const mappedDownload = inDownloads ? findMappedTargetForSourceFile(target) : null;
+    const eligible = path.extname(target).toLowerCase() === '.cbz' &&
+        (inLibrary || (inDownloads && mappedDownload));
+    const removeToken = qcDb.prepare('DELETE FROM qc_blacklist_recheck_queue WHERE path=?');
+    const blacklistRules = getAutomaticQcActions(getSetting);
+
+    const allowVisual = blacklistRules.removeBlacklistedPages && blacklistRules.blacklistIncludeVisual;
+    if (!eligible || !(inspection?.blacklisted||[]).some(item=>item.verified===true ||
+        (allowVisual && item.matchType==='visual' && item.verified===false)) || !Number.isFinite(inspection.size) ||
+        !Number.isFinite(inspection.mtimeMs)) {
+        removeToken.run(target);
+        return false;
+    }
+    qcDb.prepare(`INSERT INTO qc_blacklist_recheck_queue (path,issue_id,size,mtime,queued_at)
+        VALUES (?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET
+        issue_id=excluded.issue_id,size=excluded.size,mtime=excluded.mtime,
+        queued_at=excluded.queued_at`).run(target,Number(issueId),inspection.size,
+        Math.floor(inspection.mtimeMs),new Date().toISOString());
+    return true;
+}
+
+async function processRecheckedBlacklistAttention(record) {
+    const target = path.resolve(record.path);
+    const issue = db.prepare("SELECT * FROM file_issues WHERE id=? AND path=? AND status='pending'")
+        .get(record.issue_id,target);
+    const { sourceRoot, destRoot } = getRoots();
+    const inLibrary = Boolean(destRoot && isWithin(destRoot,target) && !samePath(destRoot,target));
+    const inDownloads = Boolean(sourceRoot && isWithin(sourceRoot,target) && !samePath(sourceRoot,target));
+    const mapped = inDownloads ? findMappedTargetForSourceFile(target) : null;
+    if (!issue || !((inLibrary || (inDownloads && mapped)) &&
+        path.extname(target).toLowerCase() === '.cbz')) return {removed:0};
+    const stat = await fs.stat(target).catch(()=>null);
+    if (!stat?.isFile() || stat.size !== record.size || Math.floor(stat.mtimeMs) !== record.mtime) return {removed:0};
+
+    const resolvedFile = await fs.realpath(target).catch(()=>null);
+    const allowedRoot = inLibrary ? destRoot : sourceRoot;
+    const resolvedRoot = await fs.realpath(allowedRoot).catch(()=>null);
+    if (!resolvedFile || !resolvedRoot || !isWithin(resolvedRoot,resolvedFile) || samePath(resolvedRoot,resolvedFile)) return {removed:0};
+    if (String(getSetting('autoQC','false')) !== 'true' ||
+        getSetting('autoQCRemoveBlacklistedPages','false') !== 'true') return {removed:0};
+    beginQcMutation();
+    try {
+        const quality = await inspectPageQualityForPath(target);
+        if (quality.size !== stat.size || Math.floor(quality.mtimeMs) !== record.mtime) return {removed:0};
+
+        if (!quality.blacklisted?.length) return {removed:0};
+        const series = inDownloads ? mapped.target_series : seriesNameFromPath(target,destRoot);
+        const actions = getAutomaticQcActions(getSetting);
+        const change = await removeBlacklistedImagePages(target,series,quality,{automatic:true});
+        if (change.archived) return {removed:change.removed,archived:true,recoveryId:change.recoveryId};
+        if (!change.removed) return {removed:0};
+        const refreshed = await inspectPageQualityForPath(target);
+        const kinds = pageQuality.issueKinds(refreshed);
+        if (!kinds.length && !refreshed.unsupported.length) resolveFileIssue(target);
+        else {
+            const newStats = await fs.stat(target);
+            db.prepare(`UPDATE file_issues SET kind=?, reason=?, size=?, mtime=?,updated_at=?
+                WHERE id=? AND path=? AND status='pending'`).run(
+                    refreshed.unsupported.length && !kinds.length ? 'unsupported_image_format' : pageQualityAttentionKind(refreshed),
+                    refreshed.summary || 'Remaining page findings require review.',newStats.size,
+                    Math.floor(newStats.mtimeMs),new Date().toISOString(),issue.id,target);
+        }
+        qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(target);
+        log(`[QC RECHECK BLACKLIST] Removed ${change.removed} confirmed blacklist match(es) from explicitly rechecked ${path.basename(target)}; original Recovery #${change.recoveryId}.`);
+        return {removed:change.removed};
+    } finally { endQcMutation(); }
+}
+
+async function removeBlacklistedImagePages(filePath,series,inspection,{automatic=false}={}) {
+    const actions = getAutomaticQcActions(getSetting);
+
+    const includeVisual = actions.blacklistIncludeVisual;
+    const noReview = automatic && actions.noReviewBlacklist;
+    const permitted=()=>!automatic || (getSetting('autoQC','false')==='true' &&
+        getSetting('autoQCRemoveBlacklistedPages','false')==='true');
+    if (!permitted()) throw new Error('Automatic blacklist cleanup is disabled.');
+    const before=await fs.stat(filePath);
+    if (before.size!==inspection.size || before.mtimeMs!==inspection.mtimeMs) throw new Error('The CBZ changed since inspection.');
+    const directory=await zip.readZipDirectory(filePath);
+    const actualPages=zip.imageEntries(directory,{includeUnsupported:true});
+    const allowedHashes=blacklistHashes();
+
+    const selected=[...new Set((inspection.blacklisted||[]).filter(item=>
+        item.matchType==='visual' ? includeVisual && (!automatic || noReview) && item.verified===false :
+        item.verified===true && allowedHashes.has(
+            qcDb.prepare('SELECT sha256 FROM qc_image_blacklist WHERE id=?').get(item.blacklistId)?.sha256
+        )).map(item=>item.index))];
+    if (!selected.length) return {removed:0,skipped:true};
+    const emptiesChapter = selected.length === actualPages.length;
+    if (selected.some(index=>!actualPages.some(page=>page.index===index)) ||
+        directory.entries.some(page=>selected.includes(page.index)&&zip.isManagedFirstImage(page.name))) throw new Error('Blacklist match changed. Reinspect before removing pages.');
+
+    const visualApprovals = await whitelistVisualIndex();
+    const visualBlocked = includeVisual ? await blacklistVisualIndex() : null;
+    const listRevision = currentBlacklistRevision();
+    const familyRevision = currentImageFamilyRevision();
+    for (const index of selected) {
+        const entry=directory.entries.find(row=>row.index===index);
+        const bytes = await pageQuality.extractPage(filePath,entry);
+        const hash=require('crypto').createHash('sha256').update(bytes).digest('hex');
+        const thumbnail=await thumbnailForPage(bytes,{includeRatio:true});
+        if (whitelistHashes().has(hash) || visualApprovals.match(thumbnail))
+            throw new Error('A whitelist-approved image is protected. No pages were removed.');
+        if (!allowedHashes.has(hash) && !(includeVisual && visualBlocked?.match(thumbnail)))
+            throw new Error('The visual blacklist suggestion could not be reconfirmed. No pages were removed.');
+    }
+    const snapshot=await createRecoverySnapshotForPath(filePath,series,'blacklist-cleanup');
+    const after=await fs.stat(filePath);
+        const liveActions = getAutomaticQcActions(getSetting);
+    if (after.size!==before.size||after.mtimeMs!==before.mtimeMs || !permitted() ||
+            (includeVisual && !liveActions.blacklistIncludeVisual) ||
+            (automatic && noReview && !liveActions.noReviewBlacklist) ||
+            listRevision !== currentBlacklistRevision() ||
+            familyRevision !== currentImageFamilyRevision())
+        throw new Error('Archive, image list, or authorization changed during blacklist backup. No pages were removed.');
+    const changed=await zip.deleteImageEntriesInPlace(filePath,selected,{allowEmpty:emptiesChapter});
+    qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(path.resolve(filePath));
+    if (getRoots().destRoot && isWithin(getRoots().destRoot,filePath)) {
+        await scanLibrarySeriesDirectory(series).catch(error=>log(`[BLACKLIST INVENTORY] ${error.message}`,'WARN'));
+    }
+    recordHistory({category:'image',action:'blacklisted_pages_removed',origin:automatic?'automatic':'manual',series,filePath,
+        recoveryId:snapshot.id,summary:`Removed ${changed.removed} blacklisted image(s) from ${path.basename(filePath)}; original saved to Recovery #${snapshot.id}.${changed.noChapterImagesRemain ? ' The CBZ now contains no chapter images and remains in active storage for bad-CBZ review.' : ''}`,
+        details:{removedPages:changed.names,blacklistIds:(inspection.blacklisted||[]).map(x=>x.blacklistId),
+            handling: automatic ? { includeVisualMatches: includeVisual, processWithoutReview: noReview } : { manual:true },
+            removedVisualMatches: (inspection.blacklisted||[]).filter(item =>
+                item.matchType==='visual' && selected.includes(item.index)).length,
+            removedExactMatches: (inspection.blacklisted||[]).filter(item =>
+                item.matchType!=='visual' && selected.includes(item.index)).length,
+            backupId:snapshot.id,
+            noChapterImagesRemain:Boolean(changed.noChapterImagesRemain),
+            resultClassification:changed.noChapterImagesRemain?'empty_image_chapter':null }});
+    if (changed.noChapterImagesRemain) {
+        const afterCleanup=await fs.stat(filePath);
+        recordTerminalQualityDetected(filePath,series,'empty',0,
+            'blacklist_cleanup',automatic?'automatic':'manual',afterCleanup);
+        log(`[BLACKLIST CLEANUP] ${path.basename(filePath)} now contains no chapter images after ${changed.removed} selected blacklist matches. Original saved to Recovery #${snapshot.id}; the active CBZ remains for QC classification.`, 'WARN');
+    }
+    return {...changed,recoveryId:snapshot.id};
+}
+
+async function inspectPageQualityForPath(filePath, { directory = null, quickScreen = false, shouldCancel = null } = {}) {
+    const fullPath = path.resolve(filePath);
+    const archive = directory || await zip.readZipDirectory(fullPath);
+    const visualIndex = await whitelistVisualIndex();
+    const blockedVisualIndex = await blacklistVisualIndex();
+    const imageListRevision = currentBlacklistRevision();
+    const quality = await pageQuality.inspectArchive(fullPath, { directory: archive, quickScreen, shouldCancel,
+        blacklistHashes: blacklistHashes(), whitelistHashes: whitelistHashes(),
+        whitelistVisualIndex: visualIndex, blacklistVisualIndex: blockedVisualIndex });
+
+    quality.imageListRevision = imageListRevision;
+    quality.imageFamilyRevision = currentImageFamilyRevision();
+    const ignored = qcDb.prepare('SELECT entry_name, issue_type, entry_crc, entry_size FROM qc_image_page_ignores WHERE path=?').all(fullPath);
+    if (!ignored.length) return quality;
+    const pageByIndex = new Map(archive.entries.map(entry => [entry.index, entry]));
+    const isIgnored = (item, type) => {
+        const entry = pageByIndex.get(item.index);
+        return Boolean(entry && ignored.some(row => row.entry_name === entry.name && row.issue_type === type &&
+            row.entry_crc === (entry.crc32 >>> 0) && row.entry_size === entry.uncompressedSize));
+    };
+    for (const [key, type] of [['duplicates','duplicate'], ['blanks','blank'], ['broken','broken'], ['unverified','unverified']]) {
+        quality[key] = quality[key].filter(item => !isIgnored(item, type));
+    }
+    const remaining = new Set([...quality.duplicates, ...quality.blanks].map(item => item.index));
+    quality.removable = quality.removable.filter(index => remaining.has(index));
+    quality.summary = pageQuality.summarizeQuality(quality);
+    return quality;
+}
+
+async function decideAttentionImagePage(issueId, { entryIndex, type, decision } = {}) {
+    const issue = db.prepare("SELECT * FROM file_issues WHERE id=? AND status='pending'").get(Number(issueId));
+    if (!issue || !['broken_image_page','unverified_image_pages','duplicate_image_pages','blank_image_pages','unsupported_image_format'].includes(issue.kind)) throw new Error('Select an active image-integrity Attention item.');
+    if (!Number.isSafeInteger(Number(entryIndex)) || !['blank','duplicate','broken','unverified'].includes(type) || !['fine','review'].includes(decision)) throw new Error('Select a specific finding and a valid action.');
+    const { fullPath } = resolveIssueArchive(issueId);
+    await yieldToPipeline();
+    beginQcMutation();
+    try {
+        const directory = await zip.readZipDirectory(fullPath);
+        const entry = directory.entries.find(row => row.index === Number(entryIndex));
+        if (!entry || entry.isDirectory) throw new Error('The selected image no longer exists. Refresh the viewer.');
+        if (decision === 'fine') {
+
+            const quality = await pageQuality.inspectArchive(fullPath, { directory });
+            const prop = { duplicate:'duplicates', blank:'blanks', broken:'broken', unverified:'unverified' }[type];
+            if (!quality[prop].some(row => row.index === entry.index)) throw new Error('That page no longer has this finding. Recheck the chapter.');
+            const ignoredAt = new Date().toISOString();
+            qcDb.prepare(`INSERT INTO qc_image_page_ignores (path,entry_name,issue_type,entry_crc,entry_size,created_at)
+                VALUES (?,?,?,?,?,?) ON CONFLICT(path,entry_name,issue_type) DO UPDATE SET
+                entry_crc=excluded.entry_crc,entry_size=excluded.entry_size,created_at=excluded.created_at`)
+                .run(fullPath, entry.name, type, entry.crc32 >>> 0, entry.uncompressedSize, ignoredAt);
+        } else {
+            qcDb.prepare('DELETE FROM qc_image_page_ignores WHERE path=? AND entry_name=? AND issue_type=?')
+                .run(fullPath, entry.name, type);
+        }
+        qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
+        const quality = await inspectPageQualityForPath(fullPath, { directory });
+        if (!pageQuality.issueKinds(quality).length) {
+            db.prepare("UPDATE file_issues SET status='resolved', updated_at=? WHERE id=?").run(new Date().toISOString(), issue.id);
+        } else {
+            db.prepare('UPDATE file_issues SET kind=?, reason=?, updated_at=? WHERE id=?')
+                .run(pageQualityAttentionKind(quality), quality.summary, new Date().toISOString(), issue.id);
+        }
+        const activeFine = qcDb.prepare('SELECT created_at FROM qc_image_page_ignores WHERE path=? AND entry_name=? AND issue_type=?').get(fullPath,entry.name,type);
+        recordHistory({category:'image', action: decision === 'fine' ? 'image_page_marked_fine' : 'image_page_review_restored', origin:'manual',
+            series:issue.target_series, filePath:fullPath, summary:`${decision === 'fine' ? 'Marked' : 'Reopened'} ${type} finding for ${entry.name} in ${path.basename(fullPath)}${decision === 'fine' ? ' as fine' : ''}. No pages were changed.`,
+            details:{entryName:entry.name, issueType:type, attentionId:issue.id, ignoredAt:activeFine?.created_at || null}});
+        return {success:true, resolved:!pageQuality.issueKinds(quality).length, message:decision === 'fine' ? 'Page finding marked fine; CBZ unchanged.' : 'Page finding restored for review.'};
+    } finally { endQcMutation(); }
+}
+
+async function undoAttentionImagePageFine(historyId) {
+    const id = Number(historyId);
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid History record.');
+    const event = db.prepare("SELECT * FROM activity_history WHERE id=? AND category='image' AND action='image_page_marked_fine'").get(id);
+    if (!event) throw new Error('This History entry is not a Mark Fine decision.');
+    let details = {};
+    try { details = JSON.parse(event.details_json || '{}'); } catch (_) {}
+    const { entryName, issueType, ignoredAt } = details;
+    if (!entryName || !['duplicate','blank','broken','unverified'].includes(issueType) || !ignoredAt) throw new Error('This old History entry cannot be safely reversed.');
+    const fullPath = path.resolve(event.file_path);
+    const { sourceRoot, destRoot } = getRoots();
+    if (!((sourceRoot && isWithin(sourceRoot, fullPath)) || (destRoot && isWithin(destRoot, fullPath))) ||
+        (destRoot && isWithin(path.join(destRoot, '.panelkeeper-recovery'), fullPath))) throw new Error('The original path is outside configured CBZ storage.');
+    await yieldToPipeline();
+    beginQcMutation();
+    try {
+        const record = qcDb.prepare('SELECT * FROM qc_image_page_ignores WHERE path=? AND entry_name=? AND issue_type=?').get(fullPath,entryName,issueType);
+        if (!record || record.created_at !== ignoredAt) throw new Error('This Mark Fine decision has been replaced or is no longer active.');
+        const archive = await zip.readZipDirectory(fullPath);
+        const entry = archive.entries.find(row => row.name === entryName && row.crc32 === record.entry_crc && row.uncompressedSize === record.entry_size);
+        if (!entry) throw new Error('That chapter page has changed. The old decision cannot be applied to a different page.');
+        qcDb.prepare('DELETE FROM qc_image_page_ignores WHERE path=? AND entry_name=? AND issue_type=? AND created_at=?')
+            .run(fullPath,entryName,issueType,ignoredAt);
+        qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
+        const quality = await inspectPageQualityForPath(fullPath,{directory:archive});
+        if (pageQuality.issueKinds(quality).length) recordFileIssue(fullPath,pageQualityAttentionKind(quality),quality.summary,await fs.stat(fullPath));
+        recordHistory({category:'image',action:'image_page_fine_undone',origin:'manual',series:event.series,filePath:fullPath,
+            summary:`Undid Mark Fine for ${entryName} (${issueType}) in ${path.basename(fullPath)}. The page was not changed.`,
+            details:{previousHistoryId:id, entryName, issueType}});
+        return {success:true,message:'The page finding is available for review again. No CBZ pages were changed.'};
+    } finally { endQcMutation(); }
+}
+
+function pageQualityAttentionKind(inspection) {
+    if (inspection.unsupported?.length) return 'unsupported_image_format';
+    if (terminalCbzQuality.isEmptyChapter(inspection)) return 'empty_image_chapter';
+    if (inspection.broken.length) return 'broken_image_page';
+    if (inspection.unverified.length) return 'unverified_image_pages';
+    if (inspection.blacklisted?.length) return 'blacklisted_image_pages';
+    if (inspection.duplicates.length) return 'duplicate_image_pages';
+    return 'blank_image_pages';
+}
+
+function describeAttentionCleanupSkip(inspection, cleanupChoices, manualVerified = false) {
+    const choices = Array.isArray(cleanupChoices) ? cleanupChoices : [];
+    const asksBlacklist = choices.includes('blacklisted_pages');
+    if (asksBlacklist && !(inspection.blacklisted || []).length) return {reason:'stale_blacklist_finding',message:'No matching blacklisted images remain in this CBZ.'};
+
+    if (asksBlacklist && !manualVerified && (inspection.blacklisted || []).some(item => item.matchType === 'visual') &&
+        !(inspection.blacklisted || []).some(item => item.verified === true)) return {
+        reason: 'blacklist_needs_review',
+        message: 'Visual blacklist matches require individual confirmation for manual bulk cleanup. Open Inspect Affected Pages and select the matching pages.'
+    };
+    const asksBlank = choices.includes('all_blank_pages') || choices.includes('first_blank_page');
+    const asksDuplicate = choices.some(choice => choice.includes('duplicate') || choice === 'matching_bookends');
+    const visualDuplicates = inspection.duplicates.filter(page => page.matchType === 'visual').length;
+    if (asksDuplicate && visualDuplicates && !manualVerified && !inspection.duplicates.some(page => page.matchType !== 'visual')) return {
+        reason: 'duplicate_needs_review',
+        message: `${visualDuplicates} visually matching duplicate page(s) require individual review. Their image bytes differ; bulk removal cannot safely decide which copy to keep. Open Inspect Affected Pages to select the copies to remove.`
+    };
+    if (asksDuplicate) {
+        const candidateDuplicates = inspection.duplicates.filter(page => page.matchType !== 'visual' || manualVerified);
+        const adjacent = candidateDuplicates.filter(page => page.adjacent).length;
+        const nonadjacent = candidateDuplicates.length - adjacent;
+        if (candidateDuplicates.length) return {
+            reason: !manualVerified && visualDuplicates ? 'duplicate_needs_review' : 'different_duplicate_choice',
+            message: `Found ${adjacent} consecutive and ${nonadjacent} nonconsecutive ${manualVerified ? 'duplicate' : 'byte-identical duplicate'} page(s), but none match your selected removal rule(s).${!manualVerified && visualDuplicates ? ` Another ${visualDuplicates} visually matching page(s) require review or the explicit “I verified the pages” acknowledgement.` : ''} Choose the matching duplicate rule or select individual pages in Inspect Affected Pages.`
+        };
+    }
+    if (asksBlank && !inspection.blanks.length) return {
+        reason: 'stale_blank_finding',
+        message: 'The current inspection found no blank pages. The older Attention finding was refreshed; no archive pages changed.'
+    };
+    if (asksDuplicate && !inspection.duplicates.length) return {
+        reason: 'stale_duplicate_finding',
+        message: 'The current inspection found no duplicate pages. The older Attention finding was refreshed; no archive pages changed.'
+    };
+    return { reason: 'no_matching_choice',
+        message: 'The fresh inspection found no pages eligible for the selected cleanup rules. The Attention finding was refreshed.' };
+}
+
+async function cleanAttentionImagePages(issueId, { confirmed = false, selectedEntries = null, cleanupChoices = null, verifiedPages = false } = {}) {
+    if (confirmed !== true) throw new Error('Confirm Remove Verified Pages in Attention before modifying this CBZ. No pages were removed.');
+    if (!Array.isArray(selectedEntries)) validateManualCleanupChoices(cleanupChoices);
+    if (verifiedPages !== true && verifiedPages !== false) throw new Error('Invalid page verification acknowledgement.');
+    const manualVerified = verifiedPages === true && !Array.isArray(selectedEntries);
+    const issue = db.prepare("SELECT * FROM file_issues WHERE id=? AND status='pending'").get(Number(issueId));
+    if (!issue || !['blacklisted_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'broken_image_page', 'unverified_image_pages', 'unsupported_image_format'].includes(issue.kind)) {
+        throw new Error('Select an active image page Attention item.');
+    }
+    const fullPath = path.resolve(issue.path);
+    const { sourceRoot, destRoot } = getRoots();
+    if (!((sourceRoot && isWithin(sourceRoot, fullPath)) || (destRoot && isWithin(destRoot, fullPath))) ||
+        (destRoot && isWithin(path.join(destRoot, '.panelkeeper-recovery'),fullPath)) ||
+        path.extname(fullPath).toLowerCase() !== '.cbz') throw new Error('The chapter path is not inside a configured library or Downloads folder.');
+    if (!(await fs.pathExists(fullPath))) throw new Error('Chapter file is no longer present. Use Recheck to refresh the Attention item.');
+    const realFile = await fs.realpath(fullPath);
+    const realRoots = await Promise.all([sourceRoot, destRoot].filter(Boolean).map(root => fs.realpath(root).catch(() => null)));
+    if (!realRoots.some(root => root && isWithin(root, realFile) && !samePath(root, realFile))) {
+        throw new Error('The CBZ resolves outside the configured storage folders.');
+    }
+    await yieldToPipeline();
+    beginQcMutation();
+    try {
+        const inspection = await inspectPageQualityForPath(fullPath);
+
+        const directory = await zip.readZipDirectory(fullPath);
+        let planned;
+        try {
+            planned = planImagePageRemoval(inspection, directory, {
+                mode: 'attention', selectedEntries, manualChoices: cleanupChoices,
+                manualVerified,
+                allowVisualBlacklistReview: true
+            });
+        } catch (error) {
+            if (error.code !== 'NO_MATCHING_CLEANUP_PAGES') throw error;
+
+            if (!pageQuality.issueKinds(inspection).length && !inspection.unsupported.length) resolveFileIssue(fullPath);
+            else db.prepare('UPDATE file_issues SET kind=?, reason=?, updated_at=? WHERE id=?')
+                .run(inspection.unsupported.length && !pageQuality.issueKinds(inspection).length
+                    ? 'unsupported_image_format' : pageQualityAttentionKind(inspection),
+                    inspection.summary, new Date().toISOString(), issue.id);
+            qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
+            const skip = describeAttentionCleanupSkip(inspection, cleanupChoices, manualVerified);
+            return { success: true, skipped: true, removed: 0,
+                skipReason: skip.reason, message: skip.message };
+        }
+        if (!planned.length) throw new Error('No verified pages were selected. No changes were made.');
+        const series = issue.target_series || inferSeriesForFilePath(fullPath);
+        const repaired = await removeVerifiedImagePages(fullPath, series, inspection, {
+            mode: 'attention', selectedEntries, manualChoices: cleanupChoices,
+            manualVerified
+        });
+        if (repaired.archived) {
+            resolveFileIssue(fullPath);
+            qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
+            return {success:true,...repaired,
+                message:`Removed the fully selected chapter from active storage. The intact original is available in Recovery #${repaired.recoveryId}.`};
+        }
+        const refreshed = await inspectPageQualityForPath(fullPath);
+        if (!pageQuality.issueKinds(refreshed).length && !refreshed.unsupported.length) resolveFileIssue(fullPath);
+        else db.prepare('UPDATE file_issues SET kind=?, reason=?, updated_at=? WHERE id=?')
+            .run(refreshed.unsupported.length && !pageQuality.issueKinds(refreshed).length
+                ? 'unsupported_image_format' : pageQualityAttentionKind(refreshed),
+                refreshed.summary, new Date().toISOString(), issue.id);
+        qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
+        const acknowledged = manualVerified && [
+            ...inspection.duplicates, ...(inspection.blacklisted || [])
+        ].some(page => page.matchType === 'visual' && planned.includes(page.index));
+        log(`[IMAGE CLEANUP] Manually removed ${repaired.removed} selected page(s) in ${path.basename(fullPath)}${acknowledged ? ' (visual matches acknowledged)' : ''}; Recovery #${repaired.recoveryId}.`);
+        return { success: true, ...repaired, reviewedVisualDuplicates: acknowledged,
+            message: `Removed ${repaired.removed} selected image page(s)${acknowledged ? ', including manually verified visual matches' : ''}; original saved to Recovery #${repaired.recoveryId}.` };
+    } finally { endQcMutation(); }
+}
+
 async function processFiles(currentPath, targetSeriesName, destRoot, options = {}) {
     const validation = validateSeriesName(targetSeriesName);
     if (!validation.valid) {
@@ -2937,7 +4107,8 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
         log(`Cannot read folder "${currentPath}": ${error.message}`, 'ERROR');
         return;
     }
-    const files = entries.filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.cbz')
+    const onlyFiles = options.onlyFiles ? new Set(options.onlyFiles.map(name => String(name))) : null;
+    const files = entries.filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.cbz' && (!onlyFiles || onlyFiles.has(entry.name)))
         .map(entry => entry.name)
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
     const minAgeSeconds = Math.max(0, Math.min(3600, Number(getSetting('minimumFileAgeSeconds', '120')) || 0));
@@ -2958,7 +4129,7 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
         try { sourceStats = await fs.stat(sourceFile); }
         catch (error) { log(`Cannot stat "${sourceFile}": ${error.message}`, 'WARN'); continue; }
 
-        if (minAgeSeconds && (Date.now() - sourceStats.mtimeMs) < minAgeSeconds * 1000) {
+        if (!options.verifiedGeneratedCbz && minAgeSeconds && (Date.now() - sourceStats.mtimeMs) < minAgeSeconds * 1000) {
             log(`[WAIT] Skipping recently changed file for ${minAgeSeconds}s stability window: ${file}`);
             continue;
         }
@@ -2970,6 +4141,119 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
             recordFileIssue(sourceFile, archiveIssueKind(error), error.message, sourceStats);
             log(`[ARCHIVE ERROR] ${file}: ${error.message}. Left in the source folder.`, 'ERROR');
             continue;
+        }
+
+        let incomingQuality;
+        let deferredImageReview = null;
+        const recordImportedImageReview = async importedPath => {
+            if (!deferredImageReview) return;
+            try {
+
+                const importedStats = await fs.stat(importedPath).catch(() => sourceStats);
+                recordFileIssue(importedPath, deferredImageReview.kind,
+                    deferredImageReview.reason, importedStats);
+                log(`[IMAGE QC → ATTENTION] ${path.basename(importedPath)} was imported; ${deferredImageReview.reason}`,'WARN');
+            } catch (error) {
+
+                log(`[IMAGE QC ATTENTION ERROR] Could not record findings for imported ${path.basename(importedPath)}: ${error.message}`, 'ERROR');
+            }
+        };
+        try {
+            incomingQuality = await inspectPageQualityForPath(sourceFile, { directory: sourceDirectory });
+            if (terminalCbzQuality.isEmptyChapter(incomingQuality))
+                recordTerminalQualityDetected(sourceFile,targetSeriesName,'empty',0,'downloads','automatic',sourceStats);
+            else if (terminalCbzQuality.isAllBlacklistedChapter(incomingQuality,true))
+                recordTerminalQualityDetected(sourceFile,targetSeriesName,'blacklisted',incomingQuality.total,'downloads','automatic',sourceStats);
+            if (pageQuality.issueKinds(incomingQuality).length ||
+                (incomingQuality.unsupported?.length && getSetting('autoQCRouteUnsupportedImages','false') === 'true')) {
+                const ignored = db.prepare("SELECT kind,size,mtime FROM file_issues WHERE path=? AND status='ignored'")
+                    .get(path.resolve(sourceFile));
+                const initialKind = pageQualityAttentionKind(incomingQuality);
+                const unchangedDismissal = ['duplicate_image_pages', 'blank_image_pages'].includes(initialKind) &&
+                    ignored?.kind === initialKind && ignored.size === sourceStats.size &&
+                    ignored.mtime === Math.floor(sourceStats.mtimeMs);
+                const pageCleanupActions = getAutomaticQcActions(getSetting);
+                if (mayArchiveEmptyCbz({inspection:incomingQuality,actions:pageCleanupActions,readSetting:getSetting})) {
+                    const archived=await archiveEmptyChapter(sourceFile,targetSeriesName,incomingQuality,pageCleanupActions);
+                    if (archived) continue;
+                }
+                if (mayArchiveAllBrokenPages({inspection:incomingQuality, actions:pageCleanupActions, readSetting:getSetting})) {
+                    const recovered = await archiveCompletelyBrokenChapter(sourceFile,targetSeriesName,incomingQuality,pageCleanupActions);
+                    if (recovered) continue;
+                }
+                if (pageCleanupActions.removeBlacklistedPages && incomingQuality.blacklisted?.length &&
+                    getSetting('autoQC','false') === 'true') {
+                    try {
+                        const cleaned = await removeBlacklistedImagePages(sourceFile,targetSeriesName,incomingQuality,{automatic:true});
+
+                        if (cleaned.archived) continue;
+                        if (cleaned.removed) {
+                            log(`[PIPELINE BLACKLIST] Removed ${cleaned.removed} image(s) from ${file}; Recovery #${cleaned.recoveryId}.`);
+                            sourceStats = await fs.stat(sourceFile);
+                            sourceDirectory = await zip.readZipDirectory(sourceFile);
+                            incomingQuality = await inspectPageQualityForPath(sourceFile,{directory:sourceDirectory});
+                        }
+                    } catch (error) { log(`[PIPELINE BLACKLIST REVIEW] ${file}: ${error.message}`,'WARN'); }
+                }
+                if (mayArchiveAllBrokenPages({ inspection: incomingQuality, actions: pageCleanupActions, readSetting: getSetting })) {
+                    const recovered = await archiveCompletelyBrokenChapter(sourceFile, targetSeriesName, incomingQuality, pageCleanupActions);
+                    if (recovered) continue;
+                }
+                if (incomingQuality.broken.length) {
+                    const priorBroken = db.prepare(`SELECT kind,size,mtime,reason FROM file_issues WHERE path=? AND status='pending'`)
+                        .get(path.resolve(sourceFile));
+                    if (!priorBroken || priorBroken.size !== sourceStats.size ||
+                        priorBroken.mtime !== Math.floor(sourceStats.mtimeMs)) {
+                        recordBrokenPagesDetected(sourceFile,targetSeriesName,incomingQuality.broken.length,
+                            incomingQuality.total,'downloads','automatic',sourceStats);
+                    }
+                }
+                const allowRemoval = !unchangedDismissal && mayRemoveImagePages({
+                    mode: 'automatic', readSetting: getSetting, automaticQcActions: pageCleanupActions
+                });
+                if (allowRemoval && (
+                    (pageCleanupActions.removeDuplicatePages && incomingQuality.duplicates.length) ||
+                    (pageCleanupActions.removeBlankPages && incomingQuality.blanks.length))) {
+                    let selectedAutoPages = [];
+                    try { selectedAutoPages = planImagePageRemoval(incomingQuality, sourceDirectory, { mode: 'automatic',
+                        allowDuplicates: pageCleanupActions.removeDuplicatePages, allowBlanks: pageCleanupActions.removeBlankPages,
+                        duplicateKeepConsecutive: pageCleanupActions.duplicateKeepConsecutive, duplicateRemoveNonAdjacent: pageCleanupActions.duplicateRemoveNonAdjacent, duplicateRemoveBookends: pageCleanupActions.duplicateRemoveBookends, blankFirstOnly: pageCleanupActions.blankFirstOnly,
+                        noReviewDuplicates:pageCleanupActions.noReviewDuplicates, noReviewBlanks:pageCleanupActions.noReviewBlanks }); } catch (_) {}
+                    if (selectedAutoPages.length) {
+                    const repaired = await removeVerifiedImagePages(sourceFile, targetSeriesName, incomingQuality,
+                        { mode: 'automatic', automaticQcActions: pageCleanupActions });
+                    if (repaired.archived) continue;
+                    log(`[IMAGE CLEANUP] Removed ${repaired.removed} repeated/blank page(s) from incoming ${file}; Recovery #${repaired.recoveryId}.`);
+                    sourceStats = await fs.stat(sourceFile);
+                    sourceDirectory = await zip.readZipDirectory(sourceFile);
+                    incomingQuality = await inspectPageQualityForPath(sourceFile, { directory: sourceDirectory });
+                    }
+                }
+
+                if (mayArchiveEmptyCbz({inspection:incomingQuality,actions:pageCleanupActions,readSetting:getSetting})) {
+                    const archived=await archiveEmptyChapter(sourceFile,targetSeriesName,incomingQuality,pageCleanupActions);
+                    if (archived) continue;
+                }
+                if (pageQuality.issueKinds(incomingQuality).length) {
+                    const kind = pageQualityAttentionKind(incomingQuality);
+
+                    if (terminalCbzQuality.isEmptyChapter(incomingQuality)) {
+                        recordFileIssue(sourceFile, kind, incomingQuality.summary, sourceStats);
+                        log(`[EMPTY CBZ] ${file}: ${incomingQuality.summary} Left in Downloads for Attention.`, 'WARN');
+                        continue;
+                    }
+
+                    if (!(unchangedDismissal && initialKind === kind)) {
+                        deferredImageReview = { kind, reason: incomingQuality.summary };
+                    }
+                }
+            }
+        } catch (error) {
+
+            deferredImageReview = {
+                kind: 'unverified_image_pages', reason: `Image inspection failed: ${error.message}`
+            };
+            log(`[IMAGE QC REVIEW] ${file}: ${error.message}. Import will continue; review after import.`, 'WARN');
         }
 
         const override = db.prepare('SELECT chapter_label, chapter_key FROM chapter_overrides WHERE path=?').get(path.resolve(sourceFile));
@@ -3020,13 +4304,14 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
 
                 const autoResult = completionState?.completed
                     ? { resolved: false, reason: 'This manga is marked complete. Every replacement or duplicate chapter requires manual review.' }
-                    : await autoResolveChapterCollision(sourceFile, collision, canonicalPath, targetSeriesName, chapter, sourceDirectory);
+                    : await autoResolveChapterCollision(sourceFile, collision, canonicalPath, targetSeriesName, chapter, sourceDirectory, incomingQuality);
                 if (autoResult.resolved) {
                     const upgradedPath = autoResult.relation === 'source_superset' ? canonicalPath : collision;
                     await applyCoverRuleToFile(upgradedPath, targetSeriesName).catch(error => log(`[COVER APPLY WARN] ${path.basename(upgradedPath)}: ${error.message}`, 'WARN'));
                     chapterLookup.set(chapter.key, upgradedPath);
                     trackPipelineQcCandidate(upgradedPath);
                     if (autoResult.relation === 'source_superset') {
+                        await recordImportedImageReview(upgradedPath);
                         recordHistory({ category: 'pipeline', action: 'imported', origin: pipelineOrigin,
                             series: targetSeriesName, filePath: upgradedPath, relatedPath: sourceFile,
                             summary: `Imported a verified chapter upgrade for ${targetSeriesName} ${chapter.label} from ${file}.` });
@@ -3051,6 +4336,7 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
             await applyCoverRuleToFile(canonicalPath, targetSeriesName).catch(error => log(`[COVER APPLY WARN] ${path.basename(canonicalPath)}: ${error.message}`, 'WARN'));
             chapterLookup.set(chapter.key, canonicalPath);
             trackPipelineQcCandidate(canonicalPath);
+            await recordImportedImageReview(canonicalPath);
             continue;
         }
 
@@ -3066,6 +4352,7 @@ async function processFiles(currentPath, targetSeriesName, destRoot, options = {
             recordHistory({ category: 'pipeline', action: 'imported', origin: pipelineOrigin, series: targetSeriesName,
                 filePath: canonicalPath, relatedPath: sourceFile,
                 summary: `Imported ${file} as ${canonicalName}.` });
+            await recordImportedImageReview(canonicalPath);
         } catch (error) {
             recordFileIssue(sourceFile, 'move_failed', `Could not move file to "${canonicalPath}": ${error.message}`, sourceStats);
             log(`[MOVE ERROR] ${file}: ${error.message}. The download was left in place.`, 'ERROR');
@@ -3860,12 +5147,13 @@ async function listLibrarySeries() {
 
     const inventoryCounts = new Map(db.prepare(`SELECT lower(inventory.series) AS series_key,
         COUNT(*) AS file_count,
+        COUNT(DISTINCT CASE WHEN TRIM(COALESCE(inventory.volume_key,'')) <> '' THEN inventory.volume_key WHEN inventory.is_volume=1 AND inventory.volume_number IS NOT NULL THEN CAST(inventory.volume_number AS TEXT) END) AS volume_count,
 ${distinctChapterCountSql()} AS chapter_count
         FROM library_chapter_inventory AS inventory
         LEFT JOIN series_volume_settings AS volume_settings
             ON lower(volume_settings.series)=lower(inventory.series)
         GROUP BY lower(inventory.series)`).all()
-        .map(row => [row.series_key, { fileCount: Number(row.file_count || 0), chapterCount: Number(row.chapter_count || 0) }]));
+        .map(row => [row.series_key, { fileCount: Number(row.file_count || 0), chapterCount: Number(row.chapter_count || 0), volumeCount: Number(row.volume_count || 0) }]));
     const series = folders.map(name => {
         const state = states.get(name.toLowerCase()) || {};
         const inventory = inventoryCounts.get(name.toLowerCase()) || {};
@@ -3881,6 +5169,7 @@ ${distinctChapterCountSql()} AS chapter_count
             volumeMode: getSeriesVolumeMode(name),
             fileCount: Number(inventory.fileCount ?? state.file_count ?? 0),
             chapterCount: Number(inventory.chapterCount || 0),
+            volumeCount: Number(inventory.volumeCount || 0),
             specialCount: Math.max(Number(specialCounts.get(name.toLowerCase()) || 0), specialsOnDisk),
             completedMissingCount: Number(completedMissingCounts.get(name.toLowerCase()) || 0),
             missingCount: Number(state.missing_count || 0),
@@ -3946,6 +5235,7 @@ async function getLibrarySeriesDetail(series, { page = 0, limit = 50, kind = 'al
     const filteredCount = Number(db.prepare(`SELECT COUNT(*) AS count FROM library_chapter_inventory WHERE lower(series)=lower(?)${kindClause}`).get(validation.value)?.count || 0);
     const specialCount = Number(db.prepare('SELECT COUNT(*) AS count FROM library_chapter_inventory WHERE lower(series)=lower(?) AND is_special=1').get(validation.value)?.count || 0);
     const inventoryCounts = db.prepare(`SELECT COUNT(*) AS file_count,
+        COUNT(DISTINCT CASE WHEN TRIM(COALESCE(inventory.volume_key,'')) <> '' THEN inventory.volume_key WHEN inventory.is_volume=1 AND inventory.volume_number IS NOT NULL THEN CAST(inventory.volume_number AS TEXT) END) AS volume_count,
 ${distinctChapterCountSql()} AS chapter_count
         FROM library_chapter_inventory AS inventory
         LEFT JOIN series_volume_settings AS volume_settings
@@ -3981,6 +5271,7 @@ ${distinctChapterCountSql()} AS chapter_count
         volumeMode,
         fileCount: totalFiles,
         chapterCount: distinctChapterCount,
+        volumeCount: Number(inventoryCounts?.volume_count || 0),
         missingCount: missing.count,
         missingChapters: missing.missing,
         missingRanges: missing.ranges,
@@ -4122,7 +5413,8 @@ async function renameLibrarySeriesCaseOnly(oldName, newName) {
             ['library_chapter_inventory','series'], ['library_completion_tracking','series'],
             ['library_completed_chapters','series'], ['library_series_state','series'],
             ['series_special_numbers','series'], ['series_volume_settings','series'],
-            ['series_ignored_terms','series'], ['series_cover_rules','target_series'],
+            ['series_ignored_terms','series'], ['missing_chapter_tracker','series'],
+            ['series_cover_rules','target_series'],
             ['series_kavita_cover_sources','target_series'], ['series_chapter_cover_designs','target_series']
         ];
         const updateMain = db.transaction(() => {
@@ -4335,6 +5627,14 @@ async function renameLibrarySeries(oldName, newName) {
                 SELECT ?, special_key, special_number, special_title, created_at, updated_at
                 FROM series_special_numbers WHERE lower(series)=lower(?)`).run(newValidation.value, oldValidation.value);
             db.prepare('DELETE FROM series_special_numbers WHERE lower(series)=lower(?)').run(oldValidation.value);
+
+            db.prepare(`INSERT OR IGNORE INTO missing_chapter_tracker
+                (series,item_key,label,manual,state,note,updated_at)
+                SELECT ?,item_key,label,manual,state,note,updated_at
+                FROM missing_chapter_tracker WHERE lower(series)=lower(?)`)
+                .run(newValidation.value,oldValidation.value);
+            db.prepare('DELETE FROM missing_chapter_tracker WHERE lower(series)=lower(?)')
+                .run(oldValidation.value);
 
             const templateSetting = db.prepare('SELECT value FROM settings WHERE key=?').get('comicInfoSeriesTemplates');
             if (templateSetting?.value) {
@@ -4683,7 +5983,7 @@ async function collectDirectoryDuplicateGroups(dirPath, destRoot, generationAtSt
 
 async function flagDirectoryDuplicateCandidates(groups, { generationAtStart } = {}) {
     const selectCache = qcDb.prepare('SELECT size, mtime, issues, reason, scanned_at, parser_version FROM qc_cache WHERE path=?');
-    const updateCache = qcDb.prepare(`UPDATE qc_cache SET issues=?, reason=?, has_issues=1 WHERE path=?`);
+    const updateCache = qcDb.prepare(`UPDATE qc_cache SET issues=?, reason=?, has_issues=1, core_issues=? WHERE path=?`);
     for (const entries of groups.values()) {
         if (entries.length < 2) continue;
         for (const entry of entries) {
@@ -4700,7 +6000,14 @@ async function flagDirectoryDuplicateCandidates(groups, { generationAtStart } = 
             if (!Array.isArray(issues) || issues.includes('duplicate_chapter')) continue;
             const filtered = filterQcIssuesHandledByReviewQueues(resolved, [...issues, 'duplicate_chapter']);
             if (!filtered.includes('duplicate_chapter')) continue;
-            updateCache.run(JSON.stringify(filtered), row.reason || 'Multiple CBZ files match this chapter identity; review them before choosing a version.', resolved);
+
+            let core = null;
+            try {
+                const stored = qcDb.prepare('SELECT core_issues FROM qc_cache WHERE path=?').get(resolved)?.core_issues;
+                if (stored !== null && stored !== undefined) core = [...new Set([...JSON.parse(stored),'duplicate_chapter'])];
+            } catch (_) {}
+            updateCache.run(JSON.stringify(filtered), row.reason || 'Multiple CBZ files match this chapter identity; review them before choosing a version.',
+                core ? JSON.stringify(core) : null, resolved);
         }
     }
     return { interrupted: false };
@@ -4863,6 +6170,7 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
     if (!destRoot || !(await fs.pathExists(destRoot))) throw new Error(`Library folder is unavailable: "${destRoot}"`);
     if (!runId) throw new Error('A QC scan run ID is required.');
 
+    const scanRunReason = String(qcDb.prepare('SELECT reason FROM qc_scan_runs WHERE id=?').get(runId)?.reason || '');
     let done = Number(qcDb.prepare('SELECT done FROM qc_scan_runs WHERE id=?').get(runId)?.done || 0);
     let issueCount = Number(qcDb.prepare('SELECT issue_count FROM qc_scan_runs WHERE id=?').get(runId)?.issue_count || 0);
     let cacheHits = Number(qcDb.prepare('SELECT cache_hits FROM qc_scan_runs WHERE id=?').get(runId)?.cache_hits || 0);
@@ -4870,16 +6178,74 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
     const batchLimit = Math.max(5, Math.min(100, Number(batchSize) || 20));
     const pauseMs = Math.max(0, Math.min(250, Number(batchDelayMs) || 0));
     let pendingFixes = [];
+
+    let archiveCheckCount = 0;
+    let archivePageCount = 0;
+    let archiveCheckMs = 0;
     const automaticFixesEnabled = () => false;
 
-    const upsertCache = qcDb.prepare(`INSERT INTO qc_cache (path, size, mtime, issues, reason, has_issues, scanned_at, parser_version)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    const upsertCache = qcDb.prepare(`INSERT INTO qc_cache
+        (path, size, mtime, issues, reason, has_issues, scanned_at, parser_version,
+         page_hash_bloom, blacklist_revision, core_issues, core_reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, issues=excluded.issues,
-            reason=excluded.reason, has_issues=excluded.has_issues, scanned_at=excluded.scanned_at, parser_version=excluded.parser_version`);
-    const getCache = qcDb.prepare('SELECT size, mtime, issues, reason, has_issues, parser_version FROM qc_cache WHERE path=?');
+            reason=excluded.reason, has_issues=excluded.has_issues, scanned_at=excluded.scanned_at,
+            parser_version=excluded.parser_version, page_hash_bloom=excluded.page_hash_bloom,
+            blacklist_revision=excluded.blacklist_revision, core_issues=excluded.core_issues,
+            core_reason=excluded.core_reason`);
+    const getCache = qcDb.prepare(`SELECT size,mtime,issues,reason,has_issues,parser_version,
+        page_hash_bloom,blacklist_revision,core_issues,core_reason FROM qc_cache WHERE path=?`);
+    const bloomIndex = require('./utils/qc-blacklist-bloom');
+    const changedImageHashesSince = qcDb.prepare('SELECT sha256 FROM qc_image_list_changes WHERE revision>?');
+    const membershipChangesByRevision = new Map();
+    const segmentedCache = require('./utils/qc-segmented-cache');
+    const getPageAnalysis = qcDb.prepare('SELECT size,mtime,analysis_version,payload FROM qc_page_analysis WHERE path=?');
+    const savePageAnalysis = qcDb.prepare(`INSERT INTO qc_page_analysis
+        (path,size,mtime,analysis_version,payload,analyzed_at) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,
+            analysis_version=excluded.analysis_version,payload=excluded.payload,analyzed_at=excluded.analyzed_at`);
+    const saveBlacklistMatches = qcDb.prepare(`INSERT INTO qc_blacklist_matches
+        (path,size,mtime,revision,matches,checked_at) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,
+            revision=excluded.revision,matches=excluded.matches,checked_at=excluded.checked_at`);
+    const deletePageAnalysis = qcDb.prepare('DELETE FROM qc_page_analysis WHERE path=?');
+    const deleteBlacklistMatches = qcDb.prepare('DELETE FROM qc_blacklist_matches WHERE path=?');
+    const updateIssuePresence = qcDb.prepare('UPDATE qc_cache SET has_issues=? WHERE path=?');
+
+    const persistScanCache = qcDb.transaction(entry => {
+        if (!entry.cacheValid || entry.cacheNeedsUpdate) {
+            upsertCache.run(entry.path,entry.size,entry.mtime,JSON.stringify(entry.issues),entry.reason,
+                entry.issues.length ? 1 : 0,entry.at,QC_ANALYSIS_VERSION,entry.bloom,
+                entry.blacklistRevision,JSON.stringify(entry.coreIssues),entry.coreReason);
+        } else if (entry.presenceChanged) {
+            updateIssuePresence.run(entry.issues.length ? 1 : 0,entry.path);
+        }
+        if (!entry.cacheValid) {
+            if (entry.pagePayload) savePageAnalysis.run(entry.path,entry.size,entry.mtime,
+                QC_ANALYSIS_VERSION,entry.pagePayload,entry.at);
+            else deletePageAnalysis.run(entry.path);
+        }
+        if (entry.matches) saveBlacklistMatches.run(entry.path,entry.size,entry.mtime,
+            entry.blacklistRevision,JSON.stringify(entry.matches),entry.at);
+        else if (!entry.cacheValid) deleteBlacklistMatches.run(entry.path);
+    });
     const addDirectory = qcDb.prepare("INSERT OR IGNORE INTO qc_scan_dirs (run_id, path, status) VALUES (?, ?, 'pending')");
-    const pickDirectory = qcDb.prepare("SELECT id, path FROM qc_scan_dirs WHERE run_id=? AND status IN ('pending','scanning') ORDER BY id LIMIT 1");
+    const pickDirectory = qcDb.prepare("SELECT id, path, visited_count, issues_count, cache_hits_count FROM qc_scan_dirs WHERE run_id=? AND status IN ('pending','scanning') ORDER BY id LIMIT 1");
+    const saveDirectoryCounts = qcDb.prepare('UPDATE qc_scan_dirs SET visited_count=?, issues_count=?, cache_hits_count=? WHERE id=?');
     const updateProgress = qcDb.prepare(`UPDATE qc_scan_runs SET done=?, issue_count=?, cache_hits=?, repaired=?, updated_at=? WHERE id=?`);
+    const scanState = qcDb.prepare('SELECT status FROM qc_scan_runs WHERE id=?');
+
+    let nextCancellationReadAt = 0;
+    const checkCancelled = () => {
+        const now = Date.now();
+        if (now < nextCancellationReadAt) return;
+        nextCancellationReadAt = now + 150;
+        if (scanState.get(runId)?.status !== 'cancel_requested') return;
+        updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+        const error = new Error('Full QC scan stopped by user.');
+        error.code = 'QC_SCAN_CANCELLED';
+        throw error;
+    };
 
     const flushFixes = async () => {
         if (!pendingFixes.length) return;
@@ -4892,9 +6258,30 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
 
     onProgress?.({ done, total: null, issueCount, cacheHits, repaired });
     while (true) {
+        checkCancelled();
         await yieldToPipeline();
+        checkCancelled();
         const dirRow = pickDirectory.get(runId);
         if (!dirRow) break;
+
+        done = Math.max(0, done - Number(dirRow.visited_count || 0));
+        issueCount = Math.max(0, issueCount - Number(dirRow.issues_count || 0));
+        cacheHits = Math.max(0, cacheHits - Number(dirRow.cache_hits_count || 0));
+        const directoryBaseDone = done;
+        const directoryBaseIssues = issueCount;
+        const directoryBaseCacheHits = cacheHits;
+        const persistDirectoryCounts = () => {
+            saveDirectoryCounts.run(done - directoryBaseDone,
+                issueCount - directoryBaseIssues, cacheHits - directoryBaseCacheHits, dirRow.id);
+            updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+        };
+
+        const relativeParts = path.relative(destRoot, dirRow.path).split(/[\\/]+/).map(part => part.toLowerCase());
+        if (!isWithin(destRoot,dirRow.path) || relativeParts.some(part => part.startsWith('.panelkeeper-'))) {
+            qcDb.prepare("UPDATE qc_scan_dirs SET status='done', visited_count=0, issues_count=0, cache_hits_count=0 WHERE id=?").run(dirRow.id);
+            updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+            continue;
+        }
         qcDb.prepare("UPDATE qc_scan_dirs SET status='scanning' WHERE id=?").run(dirRow.id);
         let processedInDirectory = 0;
         let pausedForPipeline = false;
@@ -4902,10 +6289,17 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
         let directoryReadError = null;
         const pipelineGenerationAtStart = pipelineGeneration;
         const currentQcActions = getAutomaticQcActions(getSetting);
+        const blacklistRevision = currentBlacklistRevision();
+        const activeBlacklistMap = blacklistHashes();
+        const activeWhitelistMap = whitelistHashes();
+        const activeVisualWhitelistIndex = await whitelistVisualIndex();
+        const activeVisualBlacklistIndex = await blacklistVisualIndex();
+        const activeBlacklistHashes = [...activeBlacklistMap.keys(), ...activeWhitelistMap.keys()].map(hex => Buffer.from(hex,'hex'));
         try {
 
             const directory = await require('fs').promises.opendir(dirRow.path);
             for await (const entry of directory) {
+                checkCancelled();
 
                 if (pipelinePromise || activeQcMutations > 0 || pipelineGeneration !== pipelineGenerationAtStart) { pausedForPipeline = true; break; }
                 const lowerName = entry.name.toLowerCase();
@@ -4929,14 +6323,81 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
                 let reason = '';
                 let cacheValid = false;
                 let cacheNeedsUpdate = false;
+                let pageBloom = cache?.page_hash_bloom || null;
+                let cacheBlacklistRevision = blacklistRevision;
+                let newPagePayload = null;
+                let updatedBlacklistMatches = null;
+                let coreIssuesRaw = null;
+                let coreReasonRaw = null;
+                let pageSummary = '';
+                let newlyDetectedBrokenPages = 0;
+                let scannedPageCount = 0;
+                let terminalImageFinding = null;
+                const blacklistChanged = cache && Number(cache.blacklist_revision || 0) !== blacklistRevision;
+                const baseCacheValid = cache && Number(cache.parser_version || 1) === QC_ANALYSIS_VERSION &&
+                    cache.size === stats.size && cache.mtime === Math.floor(stats.mtimeMs);
 
-                if (cache && Number(cache.parser_version || 1) === QC_ANALYSIS_VERSION && cache.size === stats.size && cache.mtime === Math.floor(stats.mtimeMs)) {
+                const previouslyEmpty = Boolean(baseCacheValid &&
+                    /\(no chapter pages\)|no recognizable chapter images/i.test(cache.reason || ''));
+                let changedHashes = [];
+                if (blacklistChanged && cache) {
+                    const cachedRevision = Number(cache.blacklist_revision || 0);
+                    if (!membershipChangesByRevision.has(cachedRevision)) {
+                        membershipChangesByRevision.set(cachedRevision,changedImageHashesSince.all(cachedRevision)
+                            .map(item => Buffer.from(item.sha256,'hex')));
+                    }
+                    changedHashes = membershipChangesByRevision.get(cachedRevision);
+                }
+                let blacklistMayAffectCache = bloomIndex.needsInspection(cache,blacklistRevision,
+                    [...activeBlacklistHashes,...changedHashes]);
+                if (baseCacheValid && blacklistChanged) {
+
+                    const pageRow = getPageAnalysis.get(resolvedPath);
+                    if (pageRow && pageRow.size === stats.size && pageRow.mtime === Math.floor(stats.mtimeMs) &&
+                        pageRow.analysis_version === QC_ANALYSIS_VERSION) {
+                        const snapshot = segmentedCache.unpack(pageRow.payload);
+                        const delta = segmentedCache.reconcile(snapshot,activeBlacklistMap,activeWhitelistMap,activeVisualWhitelistIndex,activeVisualBlacklistIndex,currentImageFamilyRevision());
+                        if (delta && !delta.needsInspection && cache.core_issues !== null && cache.core_reason !== null) {
+                            try {
+                                coreIssuesRaw = JSON.parse(cache.core_issues);
+                                if (!Array.isArray(coreIssuesRaw)) throw new Error('Invalid core cache');
+                                coreReasonRaw = cache.core_reason;
+                                fileIssues = segmentedCache.combineIssues(coreIssuesRaw,pageQuality.issueKinds(delta.quality));
+                                pageSummary = pageQuality.summarizeQuality(delta.quality);
+                                if (terminalCbzQuality.isEmptyChapter(delta.quality)) terminalImageFinding = {kind:'empty',total:0};
+                                else if (terminalCbzQuality.isAllBlacklistedChapter(delta.quality,true))
+                                    terminalImageFinding = {kind:'blacklisted',total:delta.quality.total};
+                                reason = [coreReasonRaw,pageSummary].filter(Boolean).join(' ');
+                                updatedBlacklistMatches = delta.matches;
+                                blacklistMayAffectCache = false;
+                                cacheNeedsUpdate = true;
+                                cacheHits++;
+                                cacheValid = true;
+                            } catch (_) { fileIssues=null; coreIssuesRaw=null; coreReasonRaw=null; }
+                        } else if (delta?.needsInspection) {
+                            blacklistMayAffectCache = true;
+                        }
+                    }
+
+                    if (!cacheValid && String(cache.issues).includes('blacklisted_image_pages'))
+                        blacklistMayAffectCache = true;
+
+                    if (!cacheValid && activeVisualWhitelistIndex.entries.length &&
+                        String(cache.issues).includes('duplicate_image_pages'))
+                        blacklistMayAffectCache = true;
+                }
+
+                if (!cacheValid && baseCacheValid && !blacklistMayAffectCache && !previouslyEmpty) {
                     try {
                         fileIssues = JSON.parse(cache.issues);
                         const withoutStaleDuplicateFlag = fileIssues.filter(issue => issue !== 'duplicate_chapter');
                         cacheNeedsUpdate = withoutStaleDuplicateFlag.length !== fileIssues.length;
                         fileIssues = withoutStaleDuplicateFlag;
                         reason = cache.reason || '';
+                        if (cache.core_issues !== null) {
+                            try { coreIssuesRaw = JSON.parse(cache.core_issues); coreReasonRaw = cache.core_reason || ''; } catch (_) {}
+                        }
+                        if (blacklistChanged) cacheNeedsUpdate = true;
                         cacheHits++;
                         cacheValid = true;
                     } catch (_) { fileIssues = null; }
@@ -4948,6 +6409,7 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
                     reason = [reason, 'The chapter title uses a short season marker; rename S1/S2 to Season 1/Season 2 to avoid Kavita volume confusion.'].filter(Boolean).join(' ');
                 }
                 if (!fileIssues) {
+                    pageBloom = null;
                     fileIssues = [];
                     const parsedChapter = parseQcChapterPath(filePath, series);
                     if (!hasCorrectName(filePath, series) || hasShortSeasonTitle) {
@@ -4975,25 +6437,65 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
                             reason = `Special recognized as ${specialDestination.fileName}. Kavita Specials belong in the Specials subfolder and use an SP## filename.`;
                         }
                     }
+                    const archiveStartedAt = performance.now();
                     try {
                         const archive = await zip.readZipDirectory(filePath);
                         if (archive.entries.some(item => zip.isComicInfo(item.name))) fileIssues.push('has_xml');
+                        const quality = await inspectPageQualityForPath(filePath, { directory: archive, shouldCancel: checkCancelled, quickScreen: true });
+                        pageBloom = quality.blacklistBloom || null;
+                        newPagePayload = segmentedCache.capture(quality);
+                        updatedBlacklistMatches = newPagePayload ? (quality.blacklisted || []) : null;
+                        archivePageCount += quality.total || 0;
+                        fileIssues.push(...pageQuality.issueKinds(quality));
+                        pageSummary = quality.summary || '';
+                        if (terminalCbzQuality.isEmptyChapter(quality)) terminalImageFinding = {kind:'empty', total:0};
+                        else if (terminalCbzQuality.isAllBlacklistedChapter(quality, true))
+                            terminalImageFinding = {kind:'blacklisted', total:quality.total};
+                        if (quality.broken.length) {
+
+                            newlyDetectedBrokenPages = quality.broken.length;
+                            scannedPageCount = quality.total;
+                        }
+                        if (pageSummary) reason = [reason, pageSummary].filter(Boolean).join(' ');
                         const unsupportedPages = unsupportedImagesInDirectory(archive);
                         if (unsupportedPages.length) {
                             fileIssues.push('unsupported_image_format');
                             reason = [reason, describeUnsupportedImages(unsupportedPages)].filter(Boolean).join(' ');
                         }
                     } catch (error) {
+                        if (error.code === 'QC_SCAN_CANCELLED') throw error;
                         fileIssues.push(archiveIssueKind(error) === 'unsupported_archive' ? 'unsupported_archive' : 'bad_archive');
                         reason = reason ? `${reason} Archive check: ${error.message}` : error.message;
+                    } finally {
+                        archiveCheckCount++;
+                        archiveCheckMs += performance.now() - archiveStartedAt;
                     }
                 }
+
+                if (cacheValid && fileIssues?.includes('broken_image_page') &&
+                    !reason.includes('Severely damaged chapter:')) {
+                    const pageRow = getPageAnalysis.get(resolvedPath);
+                    if (pageRow && pageRow.size === stats.size &&
+                        pageRow.mtime === Math.floor(stats.mtimeMs)) {
+                        const saved = segmentedCache.unpack(pageRow.payload);
+                        const count = saved?.facts?.broken?.length || 0;
+                        const total = saved?.facts?.total || 0;
+                        if (total > 0 && count / total >= 0.25) {
+                            reason = `${reason} Severely damaged chapter: ${count} of ${total} pages are broken.`.trim();
+                            cacheNeedsUpdate = true;
+                        }
+                    }
+                }
+
+                if (coreIssuesRaw === null) coreIssuesRaw = segmentedCache.coreIssues(fileIssues);
+                if (coreReasonRaw === null) coreReasonRaw = pageSummary ?
+                    reason.replace(pageSummary,'').trim() : reason;
 
                 const queueFilteredIssues = filterQcIssuesHandledByReviewQueues(resolvedPath, fileIssues);
                 if (queueFilteredIssues.length !== fileIssues.length) cacheNeedsUpdate = true;
                 fileIssues = queueFilteredIssues;
 
-                if (getComicInfoPolicy(series) === 'leave') {
+                if (getComicInfoPolicy(series) === 'leave' && fileIssues.includes('has_xml')) {
                     fileIssues = fileIssues.filter(issue => issue !== 'has_xml');
                     cacheNeedsUpdate = true;
                 }
@@ -5003,11 +6505,20 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
                     break;
                 }
                 if (fileIssues.length) issueCount++;
-                if (!cacheValid || cacheNeedsUpdate) {
-                    upsertCache.run(resolvedPath, stats.size, Math.floor(stats.mtimeMs), JSON.stringify(fileIssues), reason, fileIssues.length ? 1 : 0, new Date().toISOString(), QC_ANALYSIS_VERSION);
-                } else if (Number(cache.has_issues) !== (fileIssues.length ? 1 : 0)) {
-                    qcDb.prepare('UPDATE qc_cache SET has_issues=? WHERE path=?').run(fileIssues.length ? 1 : 0, resolvedPath);
+                const presenceChanged = cacheValid && Number(cache.has_issues) !== (fileIssues.length ? 1 : 0);
+                if (!cacheValid || cacheNeedsUpdate || presenceChanged) {
+                    persistScanCache({path:resolvedPath,size:stats.size,mtime:Math.floor(stats.mtimeMs),
+                        issues:fileIssues,reason,bloom:pageBloom,blacklistRevision:cacheBlacklistRevision,
+                        coreIssues:coreIssuesRaw,coreReason:coreReasonRaw,pagePayload:newPagePayload,
+                        matches:updatedBlacklistMatches,cacheValid,cacheNeedsUpdate,presenceChanged,
+                        at:new Date().toISOString()});
                 }
+                if (terminalImageFinding) recordTerminalQualityDetected(resolvedPath, series,
+                    terminalImageFinding.kind, terminalImageFinding.total, 'full_qc',
+                    /automatic|scheduled/i.test(scanRunReason)?'automatic':'manual', stats);
+                if (newlyDetectedBrokenPages) recordBrokenPagesDetected(resolvedPath,series,
+                    newlyDetectedBrokenPages,scannedPageCount,'full_qc',
+                    /automatic|scheduled/i.test(scanRunReason)?'automatic':'manual',stats);
 
                 if (automaticFixesEnabled() && hasAutomaticQcActionableIssue(
                     fileIssues, currentQcActions, getComicInfoPolicy(series)
@@ -5018,7 +6529,7 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
                 if (processedInDirectory % batchLimit === 0) {
                     if (pipelinePromise || activeQcMutations > 0 || pipelineGeneration !== pipelineGenerationAtStart) { pausedForPipeline = true; break; }
                     await flushFixes();
-                    updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+                    persistDirectoryCounts();
                     onProgress?.({ done, total: null, issueCount, cacheHits, repaired, current: file });
 
                     await new Promise(resolve => setTimeout(resolve, pauseMs));
@@ -5026,6 +6537,7 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
             }
             directoryReadComplete = !pausedForPipeline;
         } catch (error) {
+            if (error.code === 'QC_SCAN_CANCELLED') throw error;
             directoryReadError = error;
             log(`QC cannot scan directory "${dirRow.path}": ${error.message}`, 'WARN');
         }
@@ -5036,6 +6548,7 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
             if (pipelinePromise || pipelineGeneration !== pipelineGenerationAtStart) pausedForPipeline = true;
         }
         if (!pausedForPipeline && directoryReadComplete) {
+            checkCancelled();
             try {
                 const duplicateScan = await collectDirectoryDuplicateGroups(dirRow.path, destRoot, pipelineGenerationAtStart);
                 if (duplicateScan.interrupted) {
@@ -5064,7 +6577,7 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
         }
         if (pausedForPipeline) {
             qcDb.prepare("UPDATE qc_scan_dirs SET status='pending' WHERE id=?").run(dirRow.id);
-            updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+            persistDirectoryCounts();
             await flushFixes();
             await yieldToPipeline();
             continue;
@@ -5073,31 +6586,34 @@ async function scanLibraryHealth({ runId, onProgress = null, useCache = true, au
             if (directoryReadError) {
 
                 qcDb.prepare("UPDATE qc_scan_dirs SET status='error' WHERE id=?").run(dirRow.id);
-                updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+                persistDirectoryCounts();
                 continue;
             }
             qcDb.prepare("UPDATE qc_scan_dirs SET status='pending' WHERE id=?").run(dirRow.id);
-            updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+            persistDirectoryCounts();
             await new Promise(resolve => setTimeout(resolve, 1000));
             continue;
         }
         await flushFixes();
         if (pipelinePromise || pipelineGeneration !== pipelineGenerationAtStart) {
             qcDb.prepare("UPDATE qc_scan_dirs SET status='pending' WHERE id=?").run(dirRow.id);
-            updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+            persistDirectoryCounts();
             await yieldToPipeline();
             continue;
         }
+        checkCancelled();
         qcDb.prepare("UPDATE qc_scan_dirs SET status='done' WHERE id=?").run(dirRow.id);
-        updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
+        persistDirectoryCounts();
         onProgress?.({ done, total: null, issueCount, cacheHits, repaired, current: path.basename(dirRow.path) });
     }
 
+    checkCancelled();
     const finalIssueCount = qcDb.prepare(`SELECT COUNT(*) AS count FROM qc_cache
         WHERE ${QC_VISIBLE_PREDICATE}`).get().count;
     issueCount = finalIssueCount;
     updateProgress.run(done, issueCount, cacheHits, repaired, new Date().toISOString(), runId);
     log(`QC scan complete: ${done} CBZ file(s) visited, ${issueCount} current cached issue(s), ${cacheHits} cached metadata result(s), ${repaired} repair action(s).`);
+    if (archiveCheckCount) log(`[QC PERFORMANCE] Uncached archive checks: ${archiveCheckCount} CBZ(s), ${archivePageCount} chapter pages, ${Math.round(archiveCheckMs / 1000)}s total archive-check time in this process (includes ZIP reads and image inspection).`);
     if (issueCount || repaired) sendNotification(`PanelKeeper Quality Control finished: ${issueCount} issue(s) remain and ${repaired} repair action(s) completed.`, { event: 'qc' }).catch(() => {});
     return { done, total: done, issueCount, cacheHits, repaired };
 }
@@ -5120,6 +6636,9 @@ function resetQcFileCache() {
         throw new Error('Cannot reset QC cache during a pipeline or QC run. Finish the current job first.');
     }
 
+    const preResetSummary = getQcIssueSummary({ force: true });
+    qcDb.prepare(`INSERT INTO qc_scan_control (key,value) VALUES ('last_complete_qc_summary',?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(JSON.stringify(preResetSummary));
     const invalidated = qcDb.transaction(() => {
         const changed = qcDb.prepare('UPDATE qc_cache SET parser_version=0 WHERE parser_version<>0').run().changes;
         qcDb.prepare(`INSERT INTO qc_scan_control (key, value) VALUES ('force_fresh_next_scan', '1')
@@ -5133,11 +6652,34 @@ function resetQcFileCache() {
     return { success: true, invalidated, message: `QC cache reset. The next Full QC scan will inspect every visited CBZ without cached results.` };
 }
 
+function cancelQcScan(runId) {
+    const id = String(runId || '');
+    const row = qcDb.prepare('SELECT status FROM qc_scan_runs WHERE id=?').get(id);
+    if (!row) throw new Error('QC scan not found.');
+    if (row.status === 'cancel_requested') return getQcScanStatus(id);
+    if (row.status !== 'running') throw new Error('This QC scan is not running.');
+
+    const stoppedAt = new Date().toISOString();
+    qcDb.transaction(() => {
+        qcDb.prepare("UPDATE qc_scan_runs SET status='cancel_requested', updated_at=? WHERE id=? AND status='running'")
+            .run(stoppedAt, id);
+        qcDb.prepare(`INSERT INTO qc_scan_control(key,value) VALUES('last_explicit_stop_at',?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(stoppedAt);
+    })();
+    log(`[QC] Stop requested for Full QC scan ${id}. Stopping after the current chapter.`);
+    return getQcScanStatus(id);
+}
+
 function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = true, resumeId = null } = {}) {
     autoFix = false;
     if (activeQcJob && activeQcJob.status === 'running') {
+        const status = getQcScanStatus(activeQcJob.id);
+        if (status?.status === 'cancel_requested') throw new Error('The previous QC scan is stopping. Start the next scan after it finishes.');
         return { ...activeQcJob, progress: { ...activeQcJob.progress }, alreadyRunning: true };
     }
+
+    const reviewCacheRechecks = qcReviewCache.reconcilePreviouslyDismissedReviews(db);
+    if (reviewCacheRechecks) log(`[QC CACHE] Marked ${reviewCacheRechecks} prior dismissed-review chapter(s) for targeted reinspection.`);
     const { destRoot } = getRoots();
     if (!destRoot) throw new Error('Set the Manga Library destination before starting QC.');
     const root = path.resolve(destRoot);
@@ -5163,7 +6705,16 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
     }
 
     const forceRecheck = Boolean(run.force_recheck);
-    const effectiveUseCache = Boolean(useCache) && !forceRecheck;
+
+    const effectiveUseCache = Boolean(useCache);
+
+    if (!resumed) {
+
+        saveQcOverviewSnapshot('running_qc_summary', preserveSettledCounts(
+            getQcIssueSummary({ force: true }), readQcOverviewSnapshot('last_complete_qc_summary'), QC_OVERVIEW_COUNT_FIELDS));
+        saveQcOverviewSnapshot('running_qc_library_overview', preserveSettledCounts(
+            getLibraryOverviewStats(), readQcOverviewSnapshot('last_complete_qc_library_overview'), LIBRARY_OVERVIEW_COUNT_FIELDS));
+    }
     const job = {
         id: run.id,
         reason: run.reason,
@@ -5180,7 +6731,7 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
         status: 'started', origin: job.reason === 'scheduled full QC inspection' ? 'automatic' : 'manual',
         summary: `${job.reason === 'scheduled full QC inspection' ? 'Scheduled' : 'Manual'} Full QC ${resumed ? 'resumed' : 'started'}.`,
         details: { runId: job.id, workflow: 'Full QC', mode: 'Inspection only',
-            cache: forceRecheck ? 'Bypassed after reset' : (effectiveUseCache ? 'Enabled' : 'Disabled'),
+            cache: forceRecheck ? 'Previously cached entries invalidated by reset; newly inspected entries reused' : (effectiveUseCache ? 'Enabled' : 'Disabled'),
             startedAt: new Date().toISOString() } });
     setImmediate(async () => {
         try {
@@ -5192,6 +6743,15 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
                 batchDelayMs: 15,
                 onProgress: progress => { job.progress = progress; }
             });
+
+            await looseChapters.discoverLibrary(() => {
+                const state = qcDb.prepare('SELECT status FROM qc_scan_runs WHERE id=?').get(job.id)?.status;
+                if (state === 'cancel_requested') {
+                    const error = new Error('Full QC scan stopped by user.');
+                    error.code = 'QC_SCAN_CANCELLED';
+                    throw error;
+                }
+            });
             job.status = 'completed';
             qcDb.transaction(() => {
                 qcDb.prepare("UPDATE qc_scan_runs SET status='completed', finished_at=?, updated_at=?, error=NULL WHERE id=?")
@@ -5201,28 +6761,54 @@ function startQcScan({ reason = 'manual QC scan', autoFix = false, useCache = tr
                 }
             })();
             qcDb.prepare("DELETE FROM qc_scan_dirs WHERE run_id=? AND status <> 'error'").run(job.id);
+            saveQcOverviewSnapshot('last_complete_qc_summary', getQcIssueSummary({ force: true }));
+            saveQcOverviewSnapshot('last_complete_qc_library_overview', getLibraryOverviewStats());
+            qcDb.prepare("DELETE FROM qc_scan_control WHERE key IN ('running_qc_summary','running_qc_library_overview')").run();
             recordFullQcRun(job, { root, useCache: effectiveUseCache, forceRecheck, resumed, finishedAt: new Date().toISOString() });
             if (job.reason === 'scheduled full QC inspection') {
                 db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
                     .run('lastAutoQC', new Date().toISOString());
             }
         } catch (error) {
-            job.status = 'failed';
-            job.error = error.message;
-            qcDb.prepare("UPDATE qc_scan_runs SET status='failed', error=?, updated_at=?, finished_at=? WHERE id=?")
-                .run(error.message, new Date().toISOString(), new Date().toISOString(), job.id);
-            recordFullQcRun(job, { root, useCache: effectiveUseCache, forceRecheck, resumed, finishedAt: new Date().toISOString(), error: error.message });
-            log(`Background QC scan failed: ${error.stack || error.message}`, 'ERROR');
+            if (error.code === 'QC_SCAN_CANCELLED') {
+                job.status = 'cancelled';
+                job.error = null;
+                qcDb.prepare("UPDATE qc_scan_runs SET status='cancelled', error=NULL, updated_at=?, finished_at=? WHERE id=?")
+                    .run(new Date().toISOString(), new Date().toISOString(), job.id);
+                qcDb.prepare('DELETE FROM qc_scan_dirs WHERE run_id=?').run(job.id);
+                recordHistory({ category:'qc', action:'full_scan_stopped', status:'stopped', origin:'manual',
+                    summary:`Stopped Full QC scan after ${Number(job.progress?.done || 0).toLocaleString()} chapters. Saved QC findings remain available.`,
+                    details:{runId:job.id, scanned:job.progress?.done || 0} });
+                log(`[QC] Full QC scan stopped by user after ${job.progress?.done || 0} chapter(s).`);
+            } else {
+                job.status = 'failed';
+                job.error = error.message;
+                qcDb.prepare("UPDATE qc_scan_runs SET status='failed', error=?, updated_at=?, finished_at=? WHERE id=?")
+                    .run(error.message, new Date().toISOString(), new Date().toISOString(), job.id);
+                recordFullQcRun(job, { root, useCache: effectiveUseCache, forceRecheck, resumed, finishedAt: new Date().toISOString(), error: error.message });
+                log(`Background QC scan failed: ${error.stack || error.message}`, 'ERROR');
+            }
         } finally {
             job.finishedAt = new Date().toISOString();
             if (activeQcJob?.id === job.id) activeQcJob = null;
+            flushAttentionAlerts();
             qcDb.prepare("DELETE FROM qc_scan_runs WHERE id NOT IN (SELECT id FROM qc_scan_runs ORDER BY started_at DESC LIMIT 10) AND status <> 'running'").run();
         }
     });
     return { ...job, progress: { ...job.progress } };
 }
 
+function getLastExplicitQcStopAt() {
+    const saved = qcDb.prepare("SELECT value FROM qc_scan_control WHERE key='last_explicit_stop_at'").get()?.value || '';
+
+    const legacy = qcDb.prepare("SELECT MAX(COALESCE(finished_at,updated_at)) AS at FROM qc_scan_runs WHERE status IN ('cancelled','cancel_requested')").get()?.at || '';
+    return Date.parse(legacy) > Date.parse(saved || 0) ? legacy : saved;
+}
+
 function resumeInterruptedQcScan() {
+
+    qcDb.prepare("UPDATE qc_scan_runs SET status='cancelled', finished_at=?, updated_at=? WHERE status='cancel_requested'")
+        .run(new Date().toISOString(), new Date().toISOString());
     const { destRoot } = getRoots();
     if (!destRoot) return null;
     const root = path.resolve(destRoot);
@@ -5269,13 +6855,19 @@ function filterQcIssuesHandledByReviewQueues(filePath, issueList) {
             bad_archive: ['bad_archive'],
             unsupported_archive: ['unsupported_archive'],
             unsupported_image_format: ['unsupported_image_format'],
+            broken_image_page: ['broken_image_page', 'empty_image_chapter'],
+            unverified_image_pages: ['unverified_image_pages', 'empty_image_chapter'],
+            empty_image_chapter: ['empty_image_chapter'],
+            duplicate_image_pages: ['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'empty_image_chapter'],
+            blank_image_pages: ['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'empty_image_chapter'],
+            blacklisted_image_pages: ['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'empty_image_chapter'],
             xml_cleanup_failed: ['has_xml', 'xml_cleanup_failed'],
             move_failed: ['move_failed']
         }[String(attention.kind)] || [];
         for (const issue of handled) filtered.delete(issue);
     }
     if (pendingConflict) {
-        for (const issue of ['bad_name', 'unparsed_chapter', 'special_needs_kavita_path', 'duplicate_chapter']) filtered.delete(issue);
+        for (const issue of ['bad_name', 'unparsed_chapter', 'special_needs_kavita_path', 'duplicate_chapter', 'empty_image_chapter']) filtered.delete(issue);
     }
     return [...filtered];
 }
@@ -5304,11 +6896,74 @@ function filterDismissedQcIssues(filePath, size, mtime, issues) {
     return issues.filter(issue => !dismissed.has(issue));
 }
 
-function getQcIssueSummary() {
+let lastQcOverviewSummary = null;
+let lastQcOverviewSummaryAt = 0;
+
+const QC_OVERVIEW_COUNT_FIELDS = [
+    'total', 'naming', 'specials', 'comicInfo', 'archives', 'invalidCbz',
+    'policyFailures', 'duplicates', 'seriesWithIssues', 'severelyBrokenCbz'
+];
+const LIBRARY_OVERVIEW_COUNT_FIELDS = [
+    'mangaCount', 'scannedMangaCount', 'mangaWithGaps', 'totalChapters',
+    'totalMissingChapterGaps', 'duplicateChapterGroups', 'unparsedFilenameCount',
+    'completedMangaCount', 'trackedSpecialCount', 'volumeModeMangaCount',
+    'completedMangaWithMissingChapters', 'trackedChapterCoverCount'
+];
+function saveQcOverviewSnapshot(key, snapshot) {
+    qcDb.prepare(`INSERT INTO qc_scan_control (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(key, JSON.stringify(snapshot));
+}
+function readQcOverviewSnapshot(key) {
+    try {
+        const stored = JSON.parse(qcDb.prepare('SELECT value FROM qc_scan_control WHERE key=?').get(key)?.value || 'null');
+        return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null;
+    } catch (_) { return null; }
+}
+function preserveSettledCounts(current, lastSettled, fields) {
+    if (!lastSettled) return current;
+    const stable = { ...current };
+    for (const field of fields) {
+        const previous = Number(lastSettled[field]);
+        if (!Number.isFinite(previous) || previous < 0) continue;
+        const latest = Number(current[field]);
+        stable[field] = Math.max(Number.isFinite(latest) && latest >= 0 ? latest : 0, previous);
+    }
+    return stable;
+}
+
+function stableRunningQcCounts(current, runningKey, completedKey, fields) {
+    const running = readQcOverviewSnapshot(runningKey);
+    const previous = running || readQcOverviewSnapshot(completedKey);
+    const stable = preserveSettledCounts(current, previous, fields);
+    if (!running || fields.some(field => Number(stable[field] || 0) > Number(running[field] || 0))) {
+        saveQcOverviewSnapshot(runningKey, stable);
+    }
+    return stable;
+}
+
+function getOverviewLibraryStats() {
+    const current = getLibraryOverviewStats();
+    const scanning = qcDb.prepare("SELECT 1 FROM qc_scan_runs WHERE status IN ('running','cancel_requested') LIMIT 1").get();
+    if (!scanning) return current;
+
+    return stableRunningQcCounts(current, 'running_qc_library_overview',
+        'last_complete_qc_library_overview', LIBRARY_OVERVIEW_COUNT_FIELDS);
+}
+
+function getQcIssueSummary({ force = false } = {}) {
+    if (!force && lastQcOverviewSummary && Date.now() - lastQcOverviewSummaryAt < 4000) return { ...lastQcOverviewSummary };
     const activeFilter = QC_VISIBLE_PREDICATE;
+    const issueRows = qcDb.prepare(`SELECT issue.value AS kind, COUNT(DISTINCT qc_cache.path) AS total
+        FROM qc_cache JOIN json_each(qc_cache.issues) issue
+        WHERE ${activeFilter} AND NOT EXISTS (
+            SELECT 1 FROM qc_dismissed_issues di
+            WHERE di.path=qc_cache.path AND di.issue=issue.value
+              AND di.size=qc_cache.size AND di.mtime=qc_cache.mtime)
+        GROUP BY issue.value`).all();
+    const issueCounts = new Map(issueRows.map(row => [row.kind, Number(row.total || 0)]));
+    const countCached = issue => issueCounts.get(issue) || 0;
     const cachedPaths = issue => qcDb.prepare(`SELECT path FROM qc_cache WHERE ${activeFilter} AND ${qcIssueIsVisibleSql('issue.value=?')}`)
         .all(issue).map(row => path.resolve(row.path));
-    const countCached = issue => cachedPaths(issue).length;
     const total = Number(qcDb.prepare(`SELECT COUNT(*) AS count FROM qc_cache WHERE ${activeFilter}`).get()?.count || 0);
     const naming = countCached('bad_name') + countCached('unparsed_chapter');
     const specials = countCached('special_needs_kavita_path');
@@ -5327,12 +6982,53 @@ function getQcIssueSummary() {
     const policyFailures = countAcrossQcAndAttention(['xml_cleanup_failed'], ['xml_cleanup_failed']);
     const duplicates = countCached('duplicate_chapter');
 
-    return { total, naming, specials, comicInfo, archives: invalidCbz, invalidCbz, policyFailures, duplicates };
+    const { destRoot } = getRoots();
+    const seriesNames = new Set();
+    if (destRoot) {
+        for (const row of qcDb.prepare(`SELECT DISTINCT pk_path_series(path, ?) AS series FROM qc_cache WHERE ${QC_VISIBLE_PREDICATE}`).all(destRoot)) {
+            if (row.series) seriesNames.add(row.series.toLowerCase());
+        }
+    }
+
+    const severePaths = new Set(cachedPaths('broken_image_page').map(file => file.toLowerCase()));
+    const attentionPaths = new Set();
+    for (const row of db.prepare("SELECT path, target_series, kind, reason FROM file_issues WHERE status='pending'").all()) {
+        attentionPaths.add(path.resolve(row.path).toLowerCase());
+        const series = row.target_series || inferSeriesForFilePath(row.path);
+        if (series) seriesNames.add(series.toLowerCase());
+
+        if (row.kind === 'broken_image_page' ||
+            /Broken\/unreadable pages\s*\(/i.test(row.reason || '') ||
+            /Image findings:[^.]*\b(?:\d+|all)\s+broken\b/i.test(row.reason || '')) {
+            severePaths.add(path.resolve(row.path).toLowerCase());
+        }
+    }
+    const outstandingPaths = new Set(qcDb.prepare(`SELECT path FROM qc_cache WHERE ${QC_VISIBLE_PREDICATE}`).all().map(row => path.resolve(row.path).toLowerCase()));
+    for (const filePath of attentionPaths) outstandingPaths.add(filePath);
+    for (const loose of qcDb.prepare("SELECT path,series FROM qc_loose_chapters WHERE scope='library' AND status='pending'").all()) {
+        outstandingPaths.add(path.resolve(loose.path).toLowerCase());
+        if (loose.series) seriesNames.add(loose.series.toLowerCase());
+    }
+    const result = { total: outstandingPaths.size, naming, specials, comicInfo, archives: invalidCbz, invalidCbz,
+        policyFailures, duplicates, seriesWithIssues: seriesNames.size, severelyBrokenCbz: severePaths.size };
+    lastQcOverviewSummary = result;
+    lastQcOverviewSummaryAt = Date.now();
+    return { ...result };
 }
 
 function getLatestQcScanStatus() {
     const row = qcDb.prepare('SELECT id FROM qc_scan_runs ORDER BY started_at DESC LIMIT 1').get();
     const summary = getQcIssueSummary();
+    if (row) {
+        const status = getQcScanStatus(row.id)?.status;
+        if (status === 'running' || status === 'cancel_requested') {
+            Object.assign(summary, stableRunningQcCounts(summary, 'running_qc_summary',
+                'last_complete_qc_summary', QC_OVERVIEW_COUNT_FIELDS));
+
+            const hasCompletedScan = Boolean(qcDb.prepare("SELECT 1 FROM qc_scan_runs WHERE status='completed' LIMIT 1").get());
+            summary.countsPending = !hasCompletedScan && summary.total === 0;
+        }
+    }
     if (!row) return { status: 'not_run', progress: { done: 0, total: null, issueCount: summary.total, cacheHits: 0, repaired: 0 }, summary };
     return { ...getQcScanStatus(row.id), summary };
 }
@@ -5387,14 +7083,68 @@ function getQcSeriesFilters() {
         GROUP BY name HAVING name <> '' ORDER BY pk_natural_key(name)`).all(destRoot);
 }
 
-function buildSeriesProposal(targetSeries, chapter, targetDirectory, currentPath = '') {
+function getQcFacets({ series = '', issue = '' } = {}) {
+    const { destRoot } = getRoots();
+    if (!destRoot) return {series:[],kinds:[]};
+    const currentIssue = String(issue || '').trim().slice(0,80);
+    const currentSeries = String(series || '').trim().slice(0,200);
+    const looseOnly = currentIssue === 'loose_chapter';
+    const includeLoose = !currentIssue || looseOnly;
+    const seriesCounts = new Map();
+    if (!looseOnly) {
+        const conditions = [QC_VISIBLE_PREDICATE];
+        const seriesArgs = [destRoot];
+        if (/^[a-z][a-z0-9_]{0,79}$/.test(currentIssue)) {
+            conditions.push(qcIssueIsVisibleSql('issue.value=?'));
+            seriesArgs.push(currentIssue);
+        }
+        const rows = qcDb.prepare(`SELECT pk_path_series(qc_cache.path, ?) AS name,
+            COUNT(*) AS count FROM qc_cache WHERE ${conditions.join(' AND ')}
+            GROUP BY name HAVING name <> '' ORDER BY pk_natural_key(name)`).all(...seriesArgs);
+        for (const row of rows) seriesCounts.set(row.name, Number(row.count || 0));
+    }
+    if (includeLoose) {
+
+        for (const row of qcDb.prepare(`SELECT series AS name, COUNT(*) AS count
+            FROM qc_loose_chapters WHERE scope='library' AND status='pending'
+            GROUP BY series`).all()) {
+            seriesCounts.set(row.name, (seriesCounts.get(row.name) || 0) + Number(row.count || 0));
+        }
+    }
+    const seriesRows = [...seriesCounts.entries()].map(([name,count]) => ({name,count}));
+    let kinds = [];
+    if (!looseOnly) {
+        const kindsWhere = [QC_VISIBLE_PREDICATE,
+            `NOT EXISTS (SELECT 1 FROM qc_dismissed_issues di WHERE di.path=qc_cache.path
+                AND di.issue=issue.value AND di.size=qc_cache.size AND di.mtime=qc_cache.mtime)`];
+        const kindsArgs = [];
+        if (currentSeries) {
+            const prefix = path.join(destRoot,currentSeries) + path.sep;
+            kindsWhere.push('substr(qc_cache.path,1,length(?)) = ? COLLATE NOCASE');
+            kindsArgs.push(prefix,prefix);
+        }
+        kinds = qcDb.prepare(`SELECT issue.value AS kind, COUNT(*) AS count
+            FROM qc_cache JOIN json_each(qc_cache.issues) AS issue
+            WHERE ${kindsWhere.join(' AND ')} GROUP BY issue.value ORDER BY issue.value`).all(...kindsArgs);
+    }
+    if (includeLoose) {
+        const where = ["scope='library'", "status='pending'"];
+        const args = [];
+        if (currentSeries) { where.push('series=? COLLATE NOCASE'); args.push(currentSeries); }
+        const count = Number(qcDb.prepare(`SELECT COUNT(*) AS count FROM qc_loose_chapters WHERE ${where.join(' AND ')}`).get(...args)?.count || 0);
+        if (count) kinds.push({kind:'loose_chapter', count});
+    }
+    return {series:seriesRows,kinds};
+}
+
+function buildSeriesProposal(targetSeries, chapter, targetDirectory, currentPath = '', { deferPresence = false } = {}) {
     if (!targetSeries || !chapter || !targetDirectory) return null;
     const destination = buildChapterDestination(targetDirectory, targetSeries, { ...chapter }, { persistSpecial: false });
     const proposedName = destination.fileName;
     const proposedPath = destination.path;
     return {
         proposedName, proposedPath,
-        proposedExists: currentPath && samePath(currentPath, proposedPath) ? false : getPathPresence(proposedPath),
+        proposedExists: currentPath && samePath(currentPath, proposedPath) ? false : deferPresence ? null : getPathPresence(proposedPath),
         proposedIsCurrent: Boolean(currentPath && samePath(currentPath, proposedPath)),
         targetSeries, chapterLabel: chapter.label, chapterKey: chapter.key
     };
@@ -5412,7 +7162,7 @@ function getQueuedChapterForPath(fullPath, targetSeries = '') {
     return parsedFromFilename;
 }
 
-function getIssueProposal(issue, chapterInput = '') {
+function getIssueProposal(issue, chapterInput = '', { deferPresence = false } = {}) {
     if (!issue?.path) return {
         targetSeries: '', chapterLabel: '', autoParsedChapter: false,
         proposedName: null, proposedPath: null, proposedExists: null, proposedIsCurrent: false,
@@ -5465,12 +7215,12 @@ function getIssueProposal(issue, chapterInput = '') {
     }
     return {
         ...base,
-        ...(buildSeriesProposal(targetSeries, parsed, targetDirectory, fullPath) || {}),
+        ...(buildSeriesProposal(targetSeries, parsed, targetDirectory, fullPath, { deferPresence }) || {}),
         proposalMessage: ''
     };
 }
 
-function getConflictProposal(conflict) {
+function getConflictProposal(conflict, { deferPresence = false } = {}) {
     const { destRoot } = getRoots();
     if (!destRoot || !conflict?.target_series) {
         return { proposedName: null, proposedPath: null, proposedExists: null, proposedIsCurrent: false };
@@ -5487,7 +7237,7 @@ function getConflictProposal(conflict) {
         key: conflict.chapter_key || ''
     } : null);
     if (!chapter) return { proposedName: null, proposedPath: null, proposedExists: null, proposedIsCurrent: false };
-    const proposal = buildSeriesProposal(conflict.target_series, chapter, targetDirectory, conflict.source_path);
+    const proposal = buildSeriesProposal(conflict.target_series, chapter, targetDirectory, conflict.source_path, { deferPresence });
     if (!proposal) return { proposedName: null, proposedPath: null, proposedExists: null, proposedIsCurrent: false };
     return {
         ...proposal,
@@ -5564,6 +7314,10 @@ async function reconcileQueuedChapterItems() {
 
         const attentionRows = db.prepare("SELECT * FROM file_issues WHERE status='pending' AND kind='unparsed_chapter' ORDER BY id").all();
         for (const issue of attentionRows) {
+
+            if (stats.attentionChecked && stats.attentionChecked % 20 === 0) {
+                await new Promise(resolve => setImmediate(resolve));
+            }
             stats.attentionChecked++;
             const fullPath = path.resolve(issue.path);
             const presence = getPathPresence(fullPath);
@@ -5634,7 +7388,9 @@ async function reconcileQueuedChapterItems() {
         }
 
         const conflictRows = db.prepare("SELECT * FROM pending_conflicts WHERE status='pending' ORDER BY id").all();
+        let conflictChecks = 0;
         for (const conflict of conflictRows) {
+            if (++conflictChecks % 20 === 0) await new Promise(resolve => setImmediate(resolve));
             const sourcePath = path.resolve(conflict.source_path);
             const presence = getPathPresence(sourcePath);
             if (presence === null) { stats.deferred++; continue; }
@@ -5788,7 +7544,208 @@ async function getArchivePageList(filePath, series = '') {
 
 async function getIssueArchivePages(issueId) {
     const { issue, fullPath } = resolveIssueArchive(issueId);
-    return getArchivePageList(fullPath, issue.target_series || inferSeriesForFilePath(fullPath) || '');
+    const pageList = await getArchivePageList(fullPath, issue.target_series || inferSeriesForFilePath(fullPath) || '');
+    return { ...pageList, issueKind: issue.kind, issueReason: issue.reason || '' };
+}
+
+async function buildArchivePageFindings(fullPath, issueKind = '') {
+    const directory = await zip.readZipDirectory(fullPath);
+    const pages = zip.imageEntries(directory, { includeManaged: true, includeUnsupported: true });
+    const entryByName = new Map(pages.map(page => [page.name, page.index]));
+    const pageNumberByIndex = new Map(pages.map((page, position) => [page.index, position + 1]));
+    const inspection = await inspectPageQualityForPath(fullPath, { directory });
+
+    const allowVisualReview = true;
+    const removable = new Set([
+        ...inspection.removable,
+
+        ...inspection.blanks.filter(item => item.verified === true).map(item => item.index),
+        ...(inspection.blacklisted || []).filter(item => item.verified === true ||
+            (allowVisualReview && item.matchType === 'visual' && item.verified === false)).map(item => item.index)
+    ]);
+    const findings = [];
+    const add = (items, type, label, makeDetail) => {
+        for (const item of items) {
+            const entryIndex = Number(item.index);
+            findings.push({
+                entryIndex: Number.isInteger(entryIndex) ? entryIndex : -1,
+                name: item.name || '', type, label,
+                detail: String(makeDetail(item) || ''),
+                pageNumber: pageNumberByIndex.get(entryIndex) || null,
+                relatedEntryIndex: type === 'duplicate' ? (Number.isInteger(item.duplicateOfIndex) ? item.duplicateOfIndex : (entryByName.get(item.duplicateOf) ?? null)) : null,
+                relatedPageNumber: type === 'duplicate' ? (pageNumberByIndex.get(item.duplicateOfIndex) || item.duplicateOfPage || null) : null,
+                removable: removable.has(entryIndex),
+                reviewRequired: type === 'blacklisted' && item.matchType === 'visual' && item.verified === false
+            });
+        }
+    };
+    add(inspection.broken, 'broken', 'Broken page', item => item.reason || 'Page could not be decoded.');
+    add(inspection.unverified, 'unverified', 'Not verified', item => item.reason || 'Page could not be fully inspected.');
+    add(inspection.duplicates, 'duplicate', 'Duplicate page', item =>
+        `${item.matchType === 'visual' ? 'Visually matching' : 'Exact copy of'} page ${pageNumberByIndex.get(item.duplicateOfIndex) || item.duplicateOfPage || '?'} (${path.posix.basename(item.duplicateOf || 'unknown')})${item.adjacent ? ' · consecutive' : ' · nonconsecutive'}${item.matchType === 'visual' ? ' · review before removal' : ''}.`);
+    add(inspection.blanks, 'blank', 'Verified blank page', item => `${item.tone || 'solid-color'} image.`);
+    add(inspection.blacklisted || [], 'blacklisted', 'Blacklisted image', item => item.verified === false
+        ? `Possible visual match to Studio blacklist #${item.blacklistId} · manual selection requires confirmation.`
+        : `Exact SHA-256 match to Studio blacklist #${item.blacklistId}.`);
+    add(inspection.unsupported, 'unsupported', 'Unsupported format', item => item.reason || 'This image format is not inspected.');
+    const relatedSourceEntries = [...new Set(inspection.duplicates.map(item => item.duplicateOfIndex))].filter(Number.isInteger);
+    const inspectionKind = inspection.unsupported?.length || pageQuality.issueKinds(inspection).length
+        ? pageQualityAttentionKind(inspection) : '';
+    return { issueKind, inspectionKind, inspectionSummary:inspection.summary || '',
+        relatedSourceEntries, summary: inspection.summary || 'No image page findings were identified.',
+        safelyRemovableCount: removable.size, safeToRemove: Boolean(inspection.safe && removable.size),
+        inspectedPageCount: inspection.total, findings };
+}
+
+const attentionPageIssueKinds = new Set(['broken_image_page', 'unverified_image_pages',
+    'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages',
+    'unsupported_image_format', 'empty_image_chapter']);
+async function getIssueArchivePageFindings(issueId) {
+    const { issue, fullPath } = resolveIssueArchive(issueId);
+    return buildArchivePageFindings(fullPath, issue.kind);
+}
+
+async function refreshIssueArchivePageFindings(issueId) {
+    const { issue, fullPath } = resolveIssueArchive(issueId);
+    const found = await buildArchivePageFindings(fullPath, issue.kind);
+    if (!attentionPageIssueKinds.has(issue.kind)) return found;
+    if (!found.inspectionKind) return {...found, issueReason:issue.reason || ''};
+    const currentKind = found.inspectionKind;
+    const currentReason = String(found.inspectionSummary || '').slice(0,2000);
+    if (issue.kind !== currentKind || issue.reason !== currentReason) {
+        recordFileIssue(fullPath,currentKind,currentReason,await fs.stat(fullPath));
+        qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
+    }
+    return {...found, issueKind:currentKind, issueReason:currentReason,
+        reclassified:issue.kind !== currentKind};
+}
+
+function getQcInspectionTarget(candidate, size = null, mtime = null) {
+    const fullPath = resolveLibraryArchivePath(candidate);
+    const row = qcDb.prepare('SELECT size, mtime, issues, reason FROM qc_cache WHERE path=?').get(fullPath);
+    if (!row) throw new Error('No QC cache entry exists for this CBZ. Refresh QC results.');
+    if (size !== null && (Number(row.size) !== Number(size) || Number(row.mtime) !== Number(mtime)))
+        throw new Error('QC findings changed. Refresh QC results before rechecking.');
+    return { fullPath, row };
+}
+async function getQcArchivePageFindings(candidate) {
+    const { fullPath } = getQcInspectionTarget(candidate);
+    return buildArchivePageFindings(fullPath, 'qc');
+}
+async function recheckQcImageFindings(candidate, expectedSize, expectedMtime) {
+    if (activeQcJob?.status === 'running') {
+        const error = new Error('Full QC is running. Recheck this file after it finishes.');
+        error.code = 'QC_SCAN_ACTIVE';
+        error.status = 409;
+        throw error;
+    }
+    const { fullPath, row } = getQcInspectionTarget(candidate, expectedSize, expectedMtime);
+    const stat = await fs.stat(fullPath);
+    if (stat.size !== Number(row.size) || Math.floor(stat.mtimeMs) !== Number(row.mtime))
+        throw new Error('The CBZ changed since the last scan. Refresh Full QC results to update other findings too.');
+    const directory = await zip.readZipDirectory(fullPath);
+    const quality = await inspectPageQualityForPath(fullPath, { directory });
+    const pageKinds = new Set(['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'unsupported_image_format']);
+    let previous = [];
+    try { previous = JSON.parse(row.issues || '[]'); } catch (_) {}
+    const current = [...new Set([...previous.filter(issue => !pageKinds.has(issue)), ...pageQuality.issueKinds(quality),
+        ...(quality.unsupported?.length ? ['unsupported_image_format'] : [])])];
+
+    const nonImageReason = String(row.reason || '').split('Image findings:')[0].trim();
+    const reason = [nonImageReason, quality.summary].filter(Boolean).join(' ');
+    const segmented = require('./utils/qc-segmented-cache');
+    const snapshot = segmented.capture(quality);
+    const revision = currentBlacklistRevision();
+    const result = qcDb.transaction(() => {
+        const changed = qcDb.prepare(`UPDATE qc_cache SET issues=?, reason=?, has_issues=?, scanned_at=?, parser_version=?,
+            page_hash_bloom=?, blacklist_revision=?, core_issues=?, core_reason=?
+            WHERE path=? AND size=? AND mtime=?`).run(JSON.stringify(current), reason, current.length ? 1 : 0,
+            new Date().toISOString(), QC_ANALYSIS_VERSION, quality.blacklistBloom || null, revision,
+            JSON.stringify(segmented.coreIssues(previous)),nonImageReason,
+            fullPath, Number(row.size), Number(row.mtime));
+        if (!changed.changes) throw new Error('The QC cache changed during inspection. Refresh the results.');
+        if (snapshot) {
+            qcDb.prepare(`INSERT INTO qc_page_analysis(path,size,mtime,analysis_version,payload,analyzed_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET
+                size=excluded.size,mtime=excluded.mtime,analysis_version=excluded.analysis_version,
+                payload=excluded.payload,analyzed_at=excluded.analyzed_at`).run(
+                    fullPath,Number(row.size),Number(row.mtime),QC_ANALYSIS_VERSION,snapshot,new Date().toISOString());
+            qcDb.prepare(`INSERT INTO qc_blacklist_matches(path,size,mtime,revision,matches,checked_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET
+                size=excluded.size,mtime=excluded.mtime,revision=excluded.revision,
+                matches=excluded.matches,checked_at=excluded.checked_at`).run(
+                    fullPath,Number(row.size),Number(row.mtime),revision,
+                    JSON.stringify(quality.blacklisted || []),new Date().toISOString());
+        } else {
+            qcDb.prepare('DELETE FROM qc_page_analysis WHERE path=?').run(fullPath);
+            qcDb.prepare('DELETE FROM qc_blacklist_matches WHERE path=?').run(fullPath);
+        }
+        return changed;
+    })();
+    recordHistory({category:'image',action:'image_findings_rechecked',origin:'manual',
+        filePath:fullPath,series:seriesNameFromPath(fullPath,getRoots().destRoot),
+        summary:`QC page recheck: ${quality.whitelisted.length} whitelisted (${quality.whitelisted.filter(item=>item.matchType==='visual').length} visual), ${quality.broken.length} broken, ${quality.unverified.length} unverified, ${quality.blacklisted.length} blacklisted, ${quality.duplicates.length} duplicates, ${quality.blanks.length} blank, ${quality.unsupported.length} unsupported. No CBZ changed.`,
+        details:{broken:quality.broken.length,unverified:quality.unverified.length,
+            blacklisted:quality.blacklisted.length,whitelisted:quality.whitelisted.length,
+            duplicates:quality.duplicates.length,blanks:quality.blanks.length,unsupported:quality.unsupported.length}});
+    return { success:true, issues:current, summary:quality.summary, blacklisted:quality.blacklisted?.length || 0,
+        whitelisted:quality.whitelisted?.length||0, visualWhitelisted:quality.whitelisted?.filter(item=>item.matchType==='visual').length||0,
+        visualBlacklistSuggestions:quality.blacklisted?.filter(item=>item.verified===false).length||0,
+        duplicates:quality.duplicates.length, blanks:quality.blanks.length, broken:quality.broken.length, unverified:quality.unverified.length, unsupported:quality.unsupported.length };
+}
+
+let qcBulkPageRecheckJob = null;
+function qcBulkPageRecheckStatus() {
+    if (!qcBulkPageRecheckJob) return null;
+    return { ...qcBulkPageRecheckJob,
+        errors: [...qcBulkPageRecheckJob.errors],
+        progress: { ...qcBulkPageRecheckJob.progress } };
+}
+function startQcBulkPageRecheck(items) {
+    if (!Array.isArray(items) || !items.length || items.length > 250)
+        throw new Error('Select 1–250 QC results from the current page.');
+    if (qcBulkPageRecheckJob?.status === 'running')
+        throw new Error('A selected-page QC recheck is already running.');
+    if (activeQcJob?.status === 'running') {
+        const error = new Error('Full QC is running. Wait until it finishes before rechecking pages.');
+        error.code = 'QC_SCAN_ACTIVE';
+        error.status = 409;
+        throw error;
+    }
+    const seen = new Set();
+    const selected = items.map(item => ({
+        path: String(item?.path || ''), size: Number(item?.size), mtime: Number(item?.mtime)
+    })).filter(item => {
+        if (!item.path || seen.has(item.path)) return false;
+        seen.add(item.path);return true;
+    });
+    if (!selected.length) throw new Error('No unique QC results were selected.');
+    const job = { id:`${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        status:'running', startedAt:new Date().toISOString(), finishedAt:null,
+        progress:{done:0,total:selected.length,updated:0,failed:0,whitelisted:0,visualWhitelisted:0,visualBlacklistSuggestions:0}, errors:[] };
+    qcBulkPageRecheckJob = job;
+    setImmediate(async () => {
+        for (const item of selected) {
+            try {
+                const outcome=await recheckQcImageFindings(item.path,item.size,item.mtime);
+                job.progress.updated++;
+                job.progress.whitelisted+=outcome.whitelisted||0;
+                job.progress.visualWhitelisted+=outcome.visualWhitelisted||0;
+                job.progress.visualBlacklistSuggestions+=outcome.visualBlacklistSuggestions||0;
+            } catch (error) {
+                job.progress.failed++;
+                if (job.errors.length < 8) job.errors.push(`${path.basename(item.path)}: ${error.message}`);
+            } finally {
+                job.progress.done++;
+            }
+
+            await new Promise(resolve=>setImmediate(resolve));
+        }
+        job.status = job.progress.failed ? 'completed_with_errors' : 'completed';
+        job.finishedAt = new Date().toISOString();
+        log(`[QC RECHECK] Selected-page batch finished: ${job.progress.updated} updated, ${job.progress.failed} skipped/failed.`);
+    });
+    return qcBulkPageRecheckStatus();
 }
 
 async function getRecoveryArchivePages(recoveryId) {
@@ -5802,7 +7759,8 @@ function resolveLibraryArchivePath(candidatePath) {
     const rawPath = String(candidatePath || '').trim();
     if (!rawPath || rawPath.length > 32768) throw new Error('A valid library CBZ path is required.');
     const fullPath = path.resolve(rawPath);
-    if (path.extname(fullPath).toLowerCase() !== '.cbz' || !isWithin(destRoot, fullPath) || samePath(destRoot, fullPath)) {
+    if (path.extname(fullPath).toLowerCase() !== '.cbz' || !isWithin(destRoot, fullPath) || samePath(destRoot, fullPath) ||
+        path.relative(destRoot,fullPath).split(/[\\/]+/).some(part => part.toLowerCase().startsWith('.panelkeeper-'))) {
         throw new Error('The selected archive is outside the configured manga library.');
     }
     const presence = getPathPresence(fullPath);
@@ -6103,33 +8061,55 @@ function getQcResults({ page = 0, limit = 50, search = '', series = '', issue = 
     const term = String(search ?? '').slice(0, 200);
     const selectedSeries = String(series || '').trim().slice(0, 200);
     const selectedIssue = String(issue || '').trim();
-    const allowedIssues = new Set(['bad_name', 'unparsed_chapter', 'has_xml', 'bad_archive', 'unsupported_archive', 'unsupported_image_format', 'duplicate_chapter', 'special_needs_kavita_path', 'xml_cleanup_failed', 'move_failed']);
+    const allowedIssues = new Set(['bad_name', 'unparsed_chapter', 'has_xml', 'bad_archive', 'unsupported_archive', 'unsupported_image_format', 'duplicate_chapter', 'special_needs_kavita_path', 'xml_cleanup_failed', 'move_failed', 'broken_image_page', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'unverified_image_pages', 'empty_image_chapter']);
     const { destRoot } = getRoots();
-    const conditions = [QC_VISIBLE_PREDICATE];
-    const params = [];
-    if (selectedSeries && destRoot) {
-        const prefix = path.join(destRoot, selectedSeries, '');
+    const selectParts = [];
+    const args = [];
+    if (selectedIssue !== 'loose_chapter') {
+        const conditions = [QC_VISIBLE_PREDICATE];
+        if (selectedSeries && destRoot) {
+            const prefix = path.join(destRoot, selectedSeries) + path.sep;
+            conditions.push('substr(qc_cache.path, 1, length(?)) = ? COLLATE NOCASE');
+            args.push(prefix, prefix);
+        }
+        if (allowedIssues.has(selectedIssue)) {
+            conditions.push(qcIssueIsVisibleSql('issue.value=?'));
+            args.push(selectedIssue);
+        }
+        if (term) {
+            conditions.push('(pk_pattern_match(qc_cache.path, ?) = 1 OR pk_pattern_match(qc_cache.issues, ?) = 1 OR pk_pattern_match(qc_cache.reason, ?) = 1)');
+            args.push(term, term, term);
+        }
+        selectParts.push(`SELECT qc_cache.path AS path, qc_cache.size AS size, qc_cache.mtime AS mtime,
+            qc_cache.issues AS issues, qc_cache.reason AS reason, '' AS loose_series,
+            0 AS page_count, 'cbz' AS record_type FROM qc_cache WHERE ${conditions.join(' AND ')}`);
+    }
+    if (!selectedIssue || selectedIssue === 'loose_chapter') {
+        const conditions = ["scope='library'", "status='pending'"];
+        if (selectedSeries) { conditions.push('series=? COLLATE NOCASE'); args.push(selectedSeries); }
+        if (term) {
+            conditions.push('(pk_pattern_match(path, ?) = 1 OR pk_pattern_match(reason, ?) = 1 OR pk_pattern_match(series, ?) = 1)');
+            args.push(term, term, term);
+        }
+        selectParts.push(`SELECT path, 0 AS size, 0 AS mtime, '["loose_chapter"]' AS issues,
+            reason, series AS loose_series, page_count, 'loose' AS record_type
+            FROM qc_loose_chapters WHERE ${conditions.join(' AND ')}`);
+    }
 
-        conditions.push('substr(path, 1, length(?)) = ? COLLATE NOCASE');
-        params.push(prefix, prefix);
-    }
-    if (allowedIssues.has(selectedIssue)) {
-        conditions.push(qcIssueIsVisibleSql('issue.value=?'));
-        params.push(selectedIssue);
-    }
-    if (term.length) {
-        conditions.push('(pk_pattern_match(path, ?) = 1 OR pk_pattern_match(issues, ?) = 1 OR pk_pattern_match(reason, ?) = 1)');
-        params.push(term, term, term);
-    }
-    const where = conditions.join(' AND ');
-    const total = Number(qcDb.prepare(`SELECT COUNT(*) AS count FROM qc_cache WHERE ${where}`).get(...params)?.count || 0);
+    const sourceSql = `WITH visible_results AS (${selectParts.join(' UNION ALL ')})`;
+    const total = Number(qcDb.prepare(`${sourceSql} SELECT COUNT(*) AS count FROM visible_results`).get(...args)?.count || 0);
     const pages = Math.ceil(total / safeLimit);
-
     const safePage = pages > 0 ? Math.min(requestedPage, pages - 1) : 0;
-    const offset = safePage * safeLimit;
-    const rows = qcDb.prepare(`SELECT path, size, mtime, issues, reason FROM qc_cache WHERE ${where} ORDER BY pk_natural_key(path) LIMIT ? OFFSET ?`)
-        .all(...params, safeLimit, offset);
+    const rows = qcDb.prepare(`${sourceSql} SELECT * FROM visible_results
+        ORDER BY pk_natural_key(path), path LIMIT ? OFFSET ?`)
+        .all(...args, safeLimit, safePage * safeLimit);
     const items = rows.map(row => {
+        if (row.record_type === 'loose') return {
+            series: row.loose_series, file: path.basename(row.path), path: row.path,
+            size: 0, mtime: 0, issues:['loose_chapter'], reason: row.reason || '',
+            looseChapter: true, pageCount: Number(row.page_count || 0),
+            proposedName:null, proposedPath:null, renameCollision:false
+        };
         let issues = [];
         try { issues = JSON.parse(row.issues); } catch (_) {}
         const allIssues = issues;
@@ -6148,16 +8128,10 @@ function getQcResults({ page = 0, limit = 50, search = '', series = '', issue = 
             }
         }
         return {
-            series: seriesName,
-            file: path.basename(row.path),
-            path: row.path,
-            size: row.size,
-            mtime: row.mtime,
-            issues,
+            series: seriesName, file: path.basename(row.path), path: row.path,
+            size: row.size, mtime: row.mtime, issues,
             reason: issues.length === allIssues.length ? (row.reason || '') : '',
-            proposedName,
-            proposedPath,
-            renameCollision
+            proposedName, proposedPath, renameCollision
         };
     });
     return { items, total, page: safePage, limit: safeLimit, pages, series: selectedSeries };
@@ -6238,6 +8212,8 @@ function removeStaleConflict(id) {
     if (sourceExists) throw new Error('The source file still exists. Use the normal conflict actions instead of removing this record.');
     db.prepare("UPDATE pending_conflicts SET status='resolved', resolution='stale_removed', updated_at=? WHERE id=?")
         .run(new Date().toISOString(), conflict.id);
+    qcReviewCache.invalidate(sourcePath);
+    qcReviewCache.invalidate(path.resolve(conflict.destination_path));
     log(`[CONFLICT CLEANUP] Removed stale conflict #${conflict.id}; source file was already missing. No files were deleted.`);
     return { success: true, message: 'Stale conflict record removed. No manga files were deleted.' };
 }
@@ -6249,6 +8225,7 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
     let sentToAttention = 0;
     let sentToConflicts = 0;
     let inspected = 0;
+    const imageQcIssues = ['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'empty_image_chapter'];
 
     const allowNames = !automaticQcActions || automaticQcActions.repairNames;
     const allowSpecials = !automaticQcActions || automaticQcActions.organizeSpecials;
@@ -6280,6 +8257,7 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
         let currentPath = fullPath;
         const series = seriesNameFromPath(fullPath, destRoot);
         const remainingIssues = new Set(item.issues);
+        const startedWithPageFindings = imageQcIssues.some(issue => remainingIssues.has(issue));
 
         const allowCopyNameNormalization = !automaticQcActions || automaticQcActions.resolveDuplicates
             || extractDownloaderCopyNumber(path.basename(currentPath)) === null;
@@ -6288,6 +8266,137 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
         await yieldToPipeline();
         beginQcMutation();
         try {
+            const pageIssues = imageQcIssues;
+            if (pageIssues.some(issue => remainingIssues.has(issue))) {
+                let quality = await inspectPageQualityForPath(currentPath);
+                if (terminalCbzQuality.isEmptyChapter(quality)) {
+                    if (automaticQcActions && mayArchiveEmptyCbz({inspection:quality,actions:automaticQcActions,readSetting:getSetting})) {
+                        const archived=await archiveEmptyChapter(currentPath,series,quality,automaticQcActions);
+                        if (archived) { fixed++; continue; }
+                    }
+                    const emptyStats = await fs.stat(currentPath);
+                    recordTerminalQualityDetected(currentPath,series,'empty',0,'automatic_qc',
+                        automaticQcActions?'automatic':'manual',emptyStats);
+                    recordFileIssue(currentPath,'empty_image_chapter',quality.summary,emptyStats);
+                    sentToAttention++;
+                    for (const issue of pageIssues) remainingIssues.delete(issue);
+                    remainingIssues.add('empty_image_chapter');
+
+                    const visibleAfterReview = filterQcIssuesHandledByReviewQueues(currentPath,[...remainingIssues]);
+                    saveQcCache.run(path.resolve(currentPath),emptyStats.size,Math.floor(emptyStats.mtimeMs),
+                        JSON.stringify(visibleAfterReview),quality.summary,visibleAfterReview.length?1:0,
+                        new Date().toISOString(),QC_ANALYSIS_VERSION);
+                    continue;
+                }
+                if (automaticQcActions && mayArchiveAllBrokenPages({inspection:quality, actions:automaticQcActions, readSetting:getSetting})) {
+                    const recovered = await archiveCompletelyBrokenChapter(currentPath,series,quality,automaticQcActions);
+                    if (recovered) { fixed++; continue; }
+                }
+                if (automaticQcActions?.removeBlacklistedPages && quality.blacklisted?.length &&
+                    getSetting('autoQCRemoveBlacklistedPages','false') === 'true') {
+                    try {
+                        const cleaned = await removeBlacklistedImagePages(currentPath,series,quality,{automatic:true});
+                        if (cleaned.archived) { fixed++; continue; }
+                        if (cleaned.removed) {
+                            fixed++;
+                            log(`[QC BLACKLIST] ${path.basename(currentPath)}: removed ${cleaned.removed} image(s), Recovery #${cleaned.recoveryId}.`);
+                            quality = await inspectPageQualityForPath(currentPath);
+                        }
+                    } catch (error) { log(`[QC BLACKLIST REVIEW] ${path.basename(currentPath)}: ${error.message}`,'WARN'); }
+                }
+                if (automaticQcActions && mayArchiveEmptyCbz({inspection:quality,actions:automaticQcActions,readSetting:getSetting})) {
+                    const archived=await archiveEmptyChapter(currentPath,series,quality,automaticQcActions);
+                    if (archived) { fixed++; continue; }
+                }
+                const stillFound = pageQuality.issueKinds(quality);
+                for (const issue of pageIssues) remainingIssues.delete(issue);
+                if (stillFound.length) {
+                    if (automaticQcActions && mayArchiveAllBrokenPages({
+                        inspection: quality, actions: automaticQcActions, readSetting: getSetting
+                    })) {
+                        const recovered = await archiveCompletelyBrokenChapter(currentPath, series, quality, automaticQcActions);
+                        if (recovered) {
+                            fixed++;
+                            continue;
+                        }
+                    }
+
+                    let canRemove = mayRemoveImagePages({
+                        mode: automaticQcActions ? 'automatic' : 'manual-qc',
+                        readSetting: getSetting, automaticQcActions
+                    });
+                    if (canRemove) {
+                        try {
+                            const directory = await zip.readZipDirectory(currentPath);
+                            canRemove = planImagePageRemoval(quality, directory, { mode: 'automatic',
+                                allowDuplicates: automaticQcActions.removeDuplicatePages,
+                                allowBlanks: automaticQcActions.removeBlankPages,
+                                duplicateKeepConsecutive: automaticQcActions.duplicateKeepConsecutive,
+                                duplicateRemoveNonAdjacent: automaticQcActions.duplicateRemoveNonAdjacent,
+                                duplicateRemoveBookends: automaticQcActions.duplicateRemoveBookends,
+                                blankFirstOnly: automaticQcActions.blankFirstOnly,
+                                noReviewDuplicates:automaticQcActions.noReviewDuplicates, noReviewBlanks:automaticQcActions.noReviewBlanks }).length > 0;
+                        } catch (_) { canRemove = false; }
+                    }
+                    if (canRemove) {
+                        const result = await removeVerifiedImagePages(currentPath, series, quality,
+                            { mode: 'automatic', automaticQcActions });
+                        fixed++;
+                        if (result.archived) continue;
+                        reason = reason.replace(quality.summary, '').trim();
+
+                        log(`[QC IMAGE BOUNCER] ${path.basename(currentPath)}: removed ${result.removed} page(s), Recovery #${result.recoveryId}.`);
+                        let afterCleanup, leftoverKinds;
+                        try {
+                            afterCleanup = await inspectPageQualityForPath(currentPath);
+                            leftoverKinds = pageQuality.issueKinds(afterCleanup);
+                        } catch (recheckError) {
+                            leftoverKinds = ['unverified_image_pages'];
+                            afterCleanup = { summary: `Image recheck after automatic cleanup failed: ${recheckError.message}` };
+                        }
+                        if (automaticQcActions && mayArchiveEmptyCbz({inspection:afterCleanup,actions:automaticQcActions,readSetting:getSetting})) {
+                            const archived=await archiveEmptyChapter(currentPath,series,afterCleanup,automaticQcActions);
+                            if (archived) continue;
+                        }
+                        if (leftoverKinds.length) {
+                            const currentStats = await fs.stat(currentPath);
+                            recordFileIssue(currentPath,
+                                leftoverKinds.includes('unverified_image_pages') && !afterCleanup.unverified
+                                    ? 'unverified_image_pages' : pageQualityAttentionKind(afterCleanup),
+                                afterCleanup.summary, currentStats);
+                            sentToAttention++;
+                            for (const issueName of leftoverKinds) remainingIssues.add(issueName);
+                            saveQcCache.run(path.resolve(currentPath), currentStats.size,
+                                Math.floor(currentStats.mtimeMs), JSON.stringify([...remainingIssues]),
+                                afterCleanup.summary, 1, new Date().toISOString(), QC_ANALYSIS_VERSION);
+                            log(`[QC PAGE REVIEW] ${path.basename(currentPath)} still has ${leftoverKinds.join(', ')} after automatic cleanup; kept in Attention.`, 'WARN');
+                            continue;
+                        }
+
+                        const pendingAttention = db.prepare("SELECT kind FROM file_issues WHERE path=? AND status='pending'")
+                            .get(path.resolve(currentPath));
+                        if (pendingAttention && pageIssues.includes(pendingAttention.kind)) {
+                            resolveFileIssue(currentPath);
+                        }
+                    } else {
+                        const stats = await fs.stat(currentPath);
+                        recordFileIssue(currentPath, pageQualityAttentionKind(quality), quality.summary, stats);
+                        sentToAttention++;
+
+                        for (const issue of pageIssues) remainingIssues.delete(issue);
+                        const newStats = await fs.stat(currentPath);
+                        saveQcCache.run(path.resolve(currentPath), newStats.size, Math.floor(newStats.mtimeMs),
+                            JSON.stringify([...remainingIssues]), reason, remainingIssues.size ? 1 : 0,
+                            new Date().toISOString(), QC_ANALYSIS_VERSION);
+                        continue;
+                    }
+                } else {
+
+                    const pending = db.prepare("SELECT kind FROM file_issues WHERE path=? AND status='pending'")
+                        .get(path.resolve(currentPath));
+                    if (pending && pageIssues.includes(pending.kind)) resolveFileIssue(currentPath);
+                }
+            }
             if (allowSpecials && allowCopyNameNormalization && remainingIssues.has('special_needs_kavita_path')) {
                 const special = parseQcChapterPath(currentPath, series, qcRenameTerms(series));
                 if (!special?.special) {
@@ -6474,8 +8583,41 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
         } catch (error) {
             const stats = await fs.stat(currentPath).catch(() => null);
             if (stats) {
+
+                if (automaticQcActions && startedWithPageFindings) {
+                    let reviewKind = null;
+                    let reviewReason = String(error.message || 'Automatic QC page cleanup failed.');
+                    try {
+                        const checked = await inspectPageQualityForPath(currentPath);
+                        if (pageQuality.issueKinds(checked).length || checked.unsupported?.length) {
+                            reviewKind = pageQualityAttentionKind(checked);
+                            reviewReason = `${checked.summary || 'Unresolved image-page findings.'} Automatic QC could not complete cleanup: ${reviewReason}`;
+                        } else {
+
+                            for (const issue of imageQcIssues) remainingIssues.delete(issue);
+                            const activeReview = db.prepare("SELECT kind FROM file_issues WHERE path=? AND status='pending'")
+                                .get(path.resolve(currentPath));
+                            if (activeReview && imageQcIssues.includes(activeReview.kind)) resolveFileIssue(currentPath);
+                        }
+                    } catch (inspectError) {
+                        reviewKind = 'unverified_image_pages';
+                        reviewReason = `Automatic QC could not verify remaining image pages: ${inspectError.message}. Previous cleanup failed: ${reviewReason}`;
+                    }
+                    if (reviewKind) {
+                        try {
+                            recordFileIssue(currentPath, reviewKind, reviewReason, stats);
+                            sentToAttention++;
+                            for (const issue of imageQcIssues) remainingIssues.delete(issue);
+                            remainingIssues.add(reviewKind);
+                            log(`[QC → ATTENTION] ${path.basename(currentPath)} needs image review after a failed automatic operation: ${reviewReason}`, 'WARN');
+                        } catch (reviewError) {
+                            log(`[QC ATTENTION ERROR] ${path.basename(currentPath)}: ${reviewError.message}`, 'ERROR');
+                        }
+                    }
+                }
                 saveQcCache.run(path.resolve(currentPath), stats.size, Math.floor(stats.mtimeMs),
-                    JSON.stringify([...remainingIssues]), error.message, 1, new Date().toISOString(), QC_ANALYSIS_VERSION);
+                    JSON.stringify([...remainingIssues]), error.message, remainingIssues.size ? 1 : 0,
+                    new Date().toISOString(), QC_ANALYSIS_VERSION);
             }
             log(`[QC ERROR] ${path.basename(currentPath)}: ${error.message}`, 'ERROR');
         } finally {
@@ -6483,7 +8625,7 @@ async function fixLibraryIssues(fileList, { automaticQcActions = null } = {}) {
         }
         if (inspected % 20 === 0) await new Promise(resolve => setImmediate(resolve));
     }
-    log(`QC fix pass finished. ${fixed} repair action(s) completed; ${sentToAttention} item(s) sent to Files Needing Attention; ${sentToConflicts} item(s) transferred to Chapter Conflicts.`);
+    log(`${automaticQcActions ? 'Automatic' : 'Manual'} QC fix pass finished. ${fixed} repair action(s) completed; ${sentToAttention} item(s) sent to Files Needing Attention; ${sentToConflicts} item(s) transferred to Chapter Conflicts.`);
     return { fixed, sentToAttention, sentToConflicts };
 }
 
@@ -6683,61 +8825,110 @@ async function convertJxlAttentionIssue(issueId) {
 }
 
 async function createRecoverySnapshotForPath(originalPath, series, reason = 'page-edit') {
-    const stats = await fs.stat(originalPath);
     const { destRoot } = getRoots();
+    if (!destRoot) throw new Error('Configure a library path before saving Recovery backups.');
     const date = new Date();
     const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    const safeSeries = String(series || 'Unsorted').replace(/[\/]/g, '_');
+    const safeSeries = String(series || 'Unsorted').replace(/[\\/]/g, '_');
     const recoveryRoot = path.join(path.resolve(destRoot), '.panelkeeper-recovery', day, safeSeries);
     await fs.ensureDir(recoveryRoot);
-    const stamp = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const stamp = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
     const backupPath = path.join(recoveryRoot, `${stamp}-before-${reason}-${path.basename(originalPath)}`);
-    await fs.copyFile(originalPath, backupPath);
+
+    const verified = await recoveryFileIO.copyVerifiedFile(originalPath, backupPath);
     const now = new Date().toISOString();
+    let recoveryId;
     try {
-        const result = db.prepare(`INSERT INTO recovery_items (original_path, backup_path, series, created_at, size, status)
-            VALUES (?, ?, ?, ?, ?, 'available')`)
-            .run(path.resolve(originalPath), path.resolve(backupPath), String(series || 'Unsorted'), now, stats.size);
-        const recoveryId = Number(result.lastInsertRowid);
-        recordHistory({ category: 'recovery', action: 'snapshot', origin: 'system', series,
-            filePath: originalPath, relatedPath: backupPath, recoveryId,
-            summary: `Saved a pre-edit copy of ${path.basename(originalPath)} in Recovery #${recoveryId}.` });
-        return { id: recoveryId, originalPath: path.resolve(originalPath), backupPath, size: stats.size };
+        const result = db.prepare(`INSERT INTO recovery_items (original_path, backup_path, series, created_at, size, status, recovery_kind, recovery_action, recovery_reason)
+            VALUES (?, ?, ?, ?, ?, 'available', 'pre-edit', 'snapshot', ?)`)
+            .run(path.resolve(originalPath), path.resolve(backupPath), String(series || 'Unsorted'), now, verified.size,
+                `Saved original CBZ before ${String(reason).replace(/-/g,' ')}.`);
+        recoveryId = Number(result.lastInsertRowid);
     } catch (error) {
-        await fs.remove(backupPath).catch(() => {});
+        try { await fs.unlink(backupPath); }
+        catch (cleanup) { log(`[RECOVERY] CRITICAL: Unindexed verified snapshot remains at ${backupPath}: ${cleanup.message}`, 'ERROR'); }
         throw error;
     }
+    recordHistory({ category: 'recovery', action: 'snapshot', origin: 'system', series,
+        filePath: originalPath, relatedPath: backupPath, recoveryId,
+        summary: `Saved the version before ${reason.replace(/-/g, ' ')} of ${path.basename(originalPath)} in Recovery #${recoveryId}.` });
+    return { id: recoveryId, originalPath: path.resolve(originalPath), backupPath, size: verified.size };
 }
 
-async function createRecoveryForPath(originalPath, series, status = 'available', history = {}) {
-    const stats = await fs.stat(originalPath);
+async function createRecoveryForPath(originalPath, series, status = 'available', history = {}, beforeMoveGuard = null) {
     const { destRoot } = getRoots();
+    if (!destRoot) throw new Error('Configure a library path before moving files to Recovery.');
     const date = new Date();
     const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     const recoveryRoot = path.join(path.resolve(destRoot), '.panelkeeper-recovery', day, String(series || 'Unsorted').replace(/[\\/]/g, '_'));
     await fs.ensureDir(recoveryRoot);
-    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const stamp = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
     const backupPath = path.join(recoveryRoot, `${stamp}-${path.basename(originalPath)}`);
-    await fs.move(originalPath, backupPath, { overwrite: false });
-    const now = new Date().toISOString();
-    try {
-        const result = db.prepare(`INSERT INTO recovery_items (original_path, backup_path, series, created_at, size, status)
-            VALUES (?, ?, ?, ?, ?, ?)`)
-            .run(path.resolve(originalPath), path.resolve(backupPath), String(series || 'Unsorted'), now, stats.size, status);
-        const recoveryId = Number(result.lastInsertRowid);
+    if (beforeMoveGuard && beforeMoveGuard() !== true) {
+        throw new Error('Automatic Recovery move is no longer authorized; nothing was moved.');
+    }
 
-        recordHistory({ category: 'recovery', action: history.action || 'moved_to_recovery',
-            origin: history.origin || 'system', series,
-            filePath: originalPath, relatedPath: backupPath, recoveryId,
-            summary: history.reason
-                ? `${String(history.reason).trim().replace(/\.+$/, '')}. ${path.basename(originalPath)} moved to Recovery #${recoveryId}.`
-                : `Moved ${path.basename(originalPath)} to Recovery #${recoveryId}.`,
-            details: history.details || {} });
-        return { id: recoveryId, originalPath: path.resolve(originalPath), backupPath, size: stats.size };
+    const verified = await recoveryFileIO.copyVerifiedFile(originalPath, backupPath);
+    if (beforeMoveGuard && beforeMoveGuard() !== true) {
+        await fs.unlink(backupPath).catch(error =>
+            log(`[RECOVERY] CRITICAL: Could not remove unindexed backup at ${backupPath}: ${error.message}`, 'ERROR'));
+        throw new Error('Automatic Recovery move was cancelled after verification; the original remains.');
+    }
+    const now = new Date().toISOString();
+    let recoveryId;
+    try {
+        const result = db.prepare(`INSERT INTO recovery_items (original_path, backup_path, series, created_at, size, status, recovery_kind,
+                recovery_action,recovery_reason,origin_issue_kind,origin_issue_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(path.resolve(originalPath), path.resolve(backupPath), String(series || 'Unsorted'), now, verified.size,
+                status, history.recoveryKind || 'archived', String(history.action||'moved_to_recovery').slice(0,80),
+                String(history.reason||'Moved to Recovery; operation reason was not recorded.').slice(0,600),
+                String(history.issueKind || (history.recoveryKind==='all-broken-pages'?'broken_image_page':'')).slice(0,80),
+                String(history.issueReason||'').slice(0,500));
+        recoveryId = Number(result.lastInsertRowid);
     } catch (error) {
-        await fs.move(backupPath, originalPath, { overwrite: false }).catch(() => {});
+        try { await fs.unlink(backupPath); }
+        catch (cleanup) { log(`[RECOVERY] CRITICAL: Unindexed verified archive remains at ${backupPath}: ${cleanup.message}`, 'ERROR'); }
         throw error;
     }
+    try {
+        if (beforeMoveGuard && beforeMoveGuard() !== true) {
+            throw new Error('Automatic Recovery move permission changed before original removal.');
+        }
+        await recoveryFileIO.unlinkUnchangedSource(originalPath, verified);
+    } catch (error) {
+
+        log(`[RECOVERY] Original was retained because removal failed; verified backup #${recoveryId} is available. ${originalPath}: ${error.message}`, 'WARN');
+        recordHistory({ category: 'recovery', action: 'snapshot', origin: history.origin || 'system', series,
+            filePath: originalPath, relatedPath: backupPath, recoveryId,
+            summary: `Recovery #${recoveryId} preserved the original, but the archive move could not be completed: ${error.message}` });
+        throw new Error(`Recovery #${recoveryId} preserved a verified backup, but could not finish archiving the original: ${error.message}`, { cause: error });
+    }
+    recordHistory({ category: 'recovery', action: history.action || 'moved_to_recovery',
+        origin: history.origin || 'system', series,
+        filePath: originalPath, relatedPath: backupPath, recoveryId,
+        summary: history.reason
+            ? `${String(history.reason).trim().replace(/\.+$/, '')}. ${path.basename(originalPath)} moved to Recovery #${recoveryId}.`
+            : `Moved ${path.basename(originalPath)} to Recovery #${recoveryId}.`,
+        details: {...(history.details||{}),
+            ...(history.issueKind ? {attentionIssue:history.issueKind,attentionReason:history.issueReason||''} : {})} });
+    return { id: recoveryId, originalPath: path.resolve(originalPath), backupPath, size: verified.size };
+}
+
+async function restoreArchivedCopyAfterFailure(saved) {
+    if (!saved?.id || !saved?.backupPath || !saved?.originalPath) throw new Error('Missing Recovery rollback details.');
+    if (await fs.pathExists(saved.originalPath)) throw new Error('The original path is occupied; the archived CBZ remains in Recovery.');
+
+    await fs.ensureDir(path.dirname(saved.originalPath));
+    await recoveryFileIO.copyVerifiedFile(saved.backupPath, saved.originalPath);
+    try {
+        db.prepare("UPDATE recovery_items SET status='restored_after_error' WHERE id=? AND status='available'").run(saved.id);
+    } catch (error) {
+        log(`[RECOVERY] CRITICAL: Rollback restored the original, but Recovery #${saved.id} could not be updated. Both copies were retained: ${error.message}`, 'ERROR');
+        throw error;
+    }
+    await fs.unlink(saved.backupPath).catch(error =>
+        log(`[RECOVERY] Rollback restored the original; redundant copy #${saved.id} could not be deleted: ${error.message}`, 'WARN'));
 }
 
 async function resolveConflictInternal(id, action) {
@@ -6797,8 +8988,11 @@ async function resolveConflictInternal(id, action) {
 
             for (const recovered of recoveryItems.reverse()) {
                 if (!(await fs.pathExists(recovered.originalPath)) && await fs.pathExists(recovered.backupPath)) {
-                    await fs.move(recovered.backupPath, recovered.originalPath, { overwrite: false }).catch(() => {});
-                    db.prepare("UPDATE recovery_items SET status='restored_after_error' WHERE id=?").run(recovered.id);
+                    try { await restoreArchivedCopyAfterFailure(recovered); }
+                    catch (rollbackError) {
+                        log(`[RECOVERY] CRITICAL: Could not roll back Chapter Conflict; previous CBZ remains in Recovery #${recovered.id}: ${rollbackError.message}`, 'ERROR');
+                        throw new Error(`Conflict resolution failed: ${error.message}. Recovery #${recovered.id} still has the displaced CBZ; rollback failed: ${rollbackError.message}`, {cause:error});
+                    }
                 }
             }
             throw new Error(`Could not replace the library copy: ${error.message}`);
@@ -6884,6 +9078,10 @@ async function resolveConflict(id, action) {
     let acceptedPath = '';
     try {
         const result = await resolveConflictInternal(id, action);
+        if (result?.success) {
+            qcReviewCache.invalidate(conflict?.source_path);
+            qcReviewCache.invalidate(conflict?.destination_path);
+        }
         if (['use_download', 'keep_library'].includes(action) && result.acceptedPath) {
             acceptedPath = result.acceptedPath;
             delete result.acceptedPath;
@@ -6961,10 +9159,13 @@ async function deleteFileIssue(id) {
     await waitForCoverMutations();
     beginQcMutation();
     try {
+        const issueName=String(issue.kind||'unknown').replace(/_/g,' ');
+        const issueReason=String(issue.reason||'').slice(0,500);
         const recovered = await createRecoveryForPath(fullPath, series, 'available', {
             action: 'attention_file_removed', origin: 'manual',
-            reason: 'User moved this chapter from Attention into Recovery.',
-            details: { attentionIssue: issue.kind }
+            reason: `Moved from Attention because of ${issueName}${issueReason ? `: ${issueReason}` : ''}`,
+            issueKind:issue.kind,issueReason,
+            details: {attentionId:issue.id,attentionIssue:issue.kind,attentionReason:issueReason}
         });
         db.prepare("UPDATE file_issues SET status='transferred', updated_at=?, reason=? WHERE id=?")
             .run(new Date().toISOString(), `Moved to Recovery #${recovered.id} by the user.`, issue.id);
@@ -6973,8 +9174,9 @@ async function deleteFileIssue(id) {
         db.prepare('DELETE FROM chapter_overrides WHERE path=?').run(fullPath);
         db.prepare('DELETE FROM cover_insertions WHERE archive_path=?').run(fullPath);
         db.prepare('DELETE FROM chapter_cover_insertions WHERE archive_path=?').run(fullPath);
-        log(`[ATTENTION → RECOVERY #${recovered.id}] Moved ${fullPath}. Restore or permanently delete from Recovery.`, 'WARN');
-        return { success: true, recoveryId: recovered.id, message: 'File moved safely to Recovery. Restore or permanently delete it from the Recovery tab.' };
+        log(`[ATTENTION → RECOVERY #${recovered.id}] ${issue.kind}: ${fullPath}. ${issueReason}`, 'WARN');
+        return { success: true, recoveryId: recovered.id,
+            message: `${path.basename(fullPath)} moved to Recovery #${recovered.id} (${issueName}). Original finding and reason are preserved; inspect the warning before restoring.` };
     } finally {
         endQcMutation();
     }
@@ -6983,21 +9185,56 @@ async function deleteFileIssue(id) {
 function validateRecoveryPaths(item, { requireOriginal = true } = {}) {
     const { sourceRoot, destRoot } = getRoots();
     if (!destRoot) throw new Error('Configure a destination library before using Recovery.');
-    const recoveryRoot = path.resolve(destRoot, '.panelkeeper-recovery');
+    const isFolder = item.recovery_kind === 'loose-source';
     const backup = path.resolve(item.backup_path);
-    if (!isWithin(recoveryRoot, backup) || samePath(recoveryRoot, backup) || path.extname(backup).toLowerCase() !== '.cbz') {
+
+    const candidateRoots = isFolder ? [destRoot,sourceRoot].filter(Boolean) : [destRoot];
+    const matchedRoot = candidateRoots.find(root =>
+        isWithin(path.resolve(root,'.panelkeeper-recovery'),backup));
+    const recoveryRoot = path.resolve(matchedRoot || destRoot, '.panelkeeper-recovery');
+    if (!isWithin(recoveryRoot, backup) || samePath(recoveryRoot, backup)) {
         throw new Error('Recovery backup path failed the safety check. Nothing was changed.');
+    }
+    if (isFolder) {
+
+        const segments = path.relative(recoveryRoot,backup).split(path.sep);
+        if (segments.length !== 3 || segments.some(segment => !segment || segment === '.' || segment === '..')) {
+            throw new Error('Loose chapter folder Recovery path failed its depth check. Nothing was changed.');
+        }
+    } else if (path.extname(backup).toLowerCase() !== '.cbz') {
+        throw new Error('Recovery backup path failed the CBZ safety check. Nothing was changed.');
     }
     if (requireOriginal) {
         const original = path.resolve(item.original_path);
-        const allowed = [sourceRoot, destRoot].filter(Boolean).some(root => isWithin(root, original) && !samePath(root, original));
-        if (!allowed || isWithin(recoveryRoot, original) || path.extname(original).toLowerCase() !== '.cbz') {
+        const originalRoot = [sourceRoot, destRoot].filter(Boolean).find(root => isWithin(root, original) && !samePath(root, original));
+        if (!originalRoot || isWithin(recoveryRoot, original) ||
+            (isFolder && path.relative(originalRoot, original).split(path.sep).some(part => part.toLowerCase().startsWith('.panelkeeper-'))) ||
+            (!isFolder && path.extname(original).toLowerCase() !== '.cbz')) {
             throw new Error('Recovery original path is outside the configured source/library. Nothing was changed.');
         }
-        const originalRoot = [sourceRoot, destRoot].filter(Boolean).find(root => isWithin(root, original) && !samePath(root, original));
+        if (isFolder && path.relative(originalRoot,original).split(path.sep).length < 2) {
+            throw new Error('A loose chapter Recovery item must point to an original chapter subfolder. Nothing was changed.');
+        }
         if (getPathPresence(originalRoot) !== true) throw new Error('The original Downloads/Library root is unavailable. Restore was not attempted.');
     }
     return { backup, recoveryRoot };
+}
+
+async function removeRecoveryLooseFolder(item) {
+    const { backup, recoveryRoot } = validateRecoveryPaths(item, {requireOriginal:false});
+    if (item.recovery_kind !== 'loose-source') throw new Error('Not a loose chapter source Recovery entry.');
+    const [directory, actualRoot, actualBackup] = await Promise.all([
+        fs.lstat(backup), fs.realpath(recoveryRoot), fs.realpath(backup)
+    ]);
+    if (!directory.isDirectory() || directory.isSymbolicLink() ||
+        !isWithin(actualRoot, actualBackup) || samePath(actualRoot,actualBackup)) {
+        throw new Error('Recovery folder cannot be verified as an ordinary folder. Nothing was deleted.');
+    }
+    const contents = await fs.readdir(backup,{withFileTypes:true});
+    if (contents.some(entry => !entry.isFile() || entry.isSymbolicLink())) {
+        throw new Error('Recovery folder contains links or nested folders. Nothing was deleted.');
+    }
+    await fs.remove(backup);
 }
 
 async function recoveryFilesIdentical(leftPath, rightPath) {
@@ -7024,13 +9261,23 @@ async function recoveryFilesIdentical(leftPath, rightPath) {
     } finally { await Promise.allSettled([left.close(), right.close()]); }
 }
 
-async function restoreRecoveryItem(id) {
+function recoveryNeedsDamageAcknowledgment(item) {
+    return Boolean(item && (['all-broken-pages','broken-pages-any','broken-pages-no-review'].includes(item.recovery_kind) ||
+        ['broken_image_page','unverified_image_pages','bad_archive','unsupported_archive',
+         'unsupported_image_format'].includes(item.origin_issue_kind)));
+}
+
+async function restoreRecoveryItem(id, { confirmEditedReplace = false, acknowledgeDamagedRestore = false } = {}) {
 
     if (pipelinePromise) throw new Error('A pipeline is processing Downloads. Restore after that run finishes. No files were moved.');
     beginQcMutation();
     try {
         const item = db.prepare("SELECT * FROM recovery_items WHERE id=? AND status='available'").get(Number(id));
         if (!item) throw new Error('Recovery item not found or already used.');
+        if (recoveryProtectsPendingLooseCleanup(item)) throw new Error('Finish the pending original-folder cleanup before restoring this Recovery item, to avoid an automatic cleanup removing your restored folder.');
+        if (recoveryNeedsDamageAcknowledgment(item) && acknowledgeDamagedRestore !== true) {
+            throw new Error(`Recovery #${item.id} contains a known broken, unreadable or unsupported CBZ finding (${item.origin_issue_kind || item.recovery_kind}). Explicitly acknowledge this risk before restoring. The backup remains unchanged.`);
+        }
         validateRecoveryPaths(item);
         const { sourceRoot } = getRoots();
         const toDownloads = Boolean(sourceRoot && isWithin(sourceRoot, item.original_path)
@@ -7040,6 +9287,48 @@ async function restoreRecoveryItem(id) {
         if (backupPresence === null) throw new Error('The Recovery storage location is not accessible or its contents cannot be verified. The record was left unchanged.');
         if (backupPresence === false) throw new Error('The recovery file is confirmed missing from disk. You can remove its stale Recovery record with Delete Permanently.');
         const backupStat = await fs.lstat(item.backup_path);
+        if (item.recovery_kind === 'loose-source') {
+            if (!backupStat.isDirectory() || backupStat.isSymbolicLink()) {
+                throw new Error('Original loose chapter Recovery entry is not a normal folder. Nothing was restored.');
+            }
+            const {backup,recoveryRoot} = validateRecoveryPaths(item);
+            const [realRoot,realFolder] = await Promise.all([fs.realpath(recoveryRoot),fs.realpath(backup)]);
+            if (!isWithin(realRoot,realFolder) || samePath(realRoot,realFolder)) {
+                throw new Error('Loose chapter Recovery folder points outside Recovery. Nothing was restored.');
+            }
+            const entries=await fs.readdir(backup,{withFileTypes:true});
+            if (entries.some(entry => !entry.isFile() || entry.isSymbolicLink())) {
+                throw new Error('Loose chapter Recovery folder contains unsafe entries. Nothing was restored.');
+            }
+
+            const presence=getPathPresence(item.original_path);
+            if (presence !== false) throw new Error(presence === null
+                ? 'The loose chapter restore destination cannot be verified.'
+                : 'An original chapter folder already exists. It was not replaced.');
+            await fs.ensureDir(path.dirname(item.original_path));
+            const {destRoot,sourceRoot}=getRoots();
+            const configuredRoot=[destRoot,sourceRoot].filter(Boolean).find(root=>isWithin(root,item.original_path));
+            const [realConfiguredRoot,realDestinationParent]=await Promise.all([
+                fs.realpath(configuredRoot),fs.realpath(path.dirname(item.original_path))
+            ]);
+            if (!isWithin(realConfiguredRoot,realDestinationParent)) {
+                throw new Error('Loose chapter restore destination resolves outside the configured root. Nothing was moved.');
+            }
+            await fs.rename(backup,item.original_path);
+            try { db.prepare("UPDATE recovery_items SET status='restored' WHERE id=? AND status='available'").run(item.id); }
+            catch(error) {
+                await fs.rename(item.original_path,backup).catch(rollbackError =>
+                    log(`[RECOVERY] CRITICAL: Could not return source folder to Recovery #${item.id}: ${rollbackError.message}`, 'ERROR'));
+                throw error;
+            }
+            log(`[RECOVERY] Restored original image folder from Recovery #${item.id}: ${item.original_path}.`);
+            recordHistory({category:'recovery',action:'restored',origin:'manual',series:item.series,
+                filePath:item.original_path,relatedPath:backup,recoveryId:item.id,
+                summary:`Restored original loose chapter image folder ${path.basename(item.original_path)} from Recovery #${item.id}.`});
+            return {success:true,restoredId:item.id,displacedRecoveryId:null,
+                restoredFilename:path.basename(item.original_path),restoredPath:item.original_path,
+                message:`Recovery #${item.id}: original image folder restored to ${destinationRole} without replacing the generated CBZ.`};
+        }
         if (!backupStat.isFile() || backupStat.isSymbolicLink()) throw new Error('Recovery backup is not a regular CBZ file. Restore was not attempted.');
         await fs.ensureDir(path.dirname(item.original_path));
 
@@ -7047,8 +9336,10 @@ async function restoreRecoveryItem(id) {
         if (destinationPresence === null) throw new Error(`Cannot verify the ${destinationRole} restore destination: ${item.original_path}. No files were moved.`);
         if (destinationPresence === true) {
             if (await recoveryFilesIdentical(item.backup_path, item.original_path)) {
-                await fs.unlink(item.backup_path);
-                db.prepare("UPDATE recovery_items SET status='restored' WHERE id=?").run(item.id);
+
+                db.prepare("UPDATE recovery_items SET status='restored' WHERE id=? AND status='available'").run(item.id);
+                await fs.unlink(item.backup_path).catch(error =>
+                    log(`[RECOVERY] Restored #${item.id}; redundant backup cleanup needs attention: ${error.message}`, 'WARN'));
                 log(`[RECOVERY] Recovery #${item.id}: identical CBZ already exists in ${destinationRole} at ${item.original_path}; no file was displaced.`);
                 recordHistory({ category: 'recovery', action: 'already_present', origin: 'manual',
                     series: item.series, filePath: item.original_path, recoveryId: item.id,
@@ -7060,45 +9351,87 @@ async function restoreRecoveryItem(id) {
             }
 
             if (toDownloads) {
-                log(`[RECOVERY] Restore #${item.id} stopped: a different file currently occupies Downloads path ${item.original_path}. No files were moved.`, 'WARN');
-                throw new Error(`Cannot restore Recovery #${item.id} because Downloads already has a different CBZ at ${item.original_path}. Neither file was moved. The Recovery copy is still available.`);
+
+                const linkedEdit = item.recovery_kind === 'pre-edit' && db.prepare(`SELECT id FROM activity_history
+                    WHERE recovery_id=? AND file_path=? AND created_at>=?
+                      AND action IN ('page_removed','pages_reordered','image_pages_removed','jxl_converted','comicinfo_edited')
+                    ORDER BY id DESC LIMIT 1`)
+                    .get(item.id, path.resolve(item.original_path), item.created_at);
+                if (!linkedEdit || confirmEditedReplace !== true) {
+                    log(`[RECOVERY] Restore #${item.id} stopped: a different file currently occupies Downloads path ${item.original_path}. No files were moved.`, 'WARN');
+                    throw new Error(linkedEdit
+                        ? `Recovery #${item.id} is a linked pre-edit backup. Confirm replacement to archive the current edited CBZ first.`
+                        : `Cannot restore Recovery #${item.id} over a different Downloads CBZ without a matching recorded edit for that backup. The destination was left unchanged.`);
+                }
+            }
+            if (item.recovery_kind === 'pre-edit' && !confirmEditedReplace) {
+                throw new Error('Restoring a pre-edit copy over the current CBZ requires confirmation. The current edited CBZ will be saved as an Edited version in Recovery first.');
             }
         }
         let displaced = null;
         if (destinationPresence === true) displaced = await createRecoveryForPath(item.original_path, item.series, 'available', {
-            action: 'displaced_for_restore', origin: 'manual',
-            reason: `A library chapter was archived to make room for restoring Recovery #${item.id}`,
-            details: { restoredRecoveryId: item.id, displacedRole: 'library chapter' }
+            action: item.recovery_kind === 'pre-edit' ? 'edited_version_archived_for_restore' : 'displaced_for_restore', origin: 'manual',
+            recoveryKind: item.recovery_kind === 'pre-edit' ? 'edited-version' : 'archived',
+            reason: item.recovery_kind === 'pre-edit'
+                ? `Current edited CBZ saved before restoring the pre-edit version from Recovery #${item.id}`
+                : `A library chapter was archived to make room for restoring Recovery #${item.id}`,
+            details: { restoredRecoveryId: item.id, displacedRole: item.recovery_kind === 'pre-edit' ? 'edited CBZ' : 'library chapter' }
         });
         try {
-            await fs.move(item.backup_path, item.original_path, { overwrite: false });
+
+            await recoveryFileIO.copyVerifiedFile(item.backup_path, item.original_path);
         } catch (error) {
             if (displaced && !(await fs.pathExists(displaced.originalPath)) && await fs.pathExists(displaced.backupPath)) {
-                await fs.move(displaced.backupPath, displaced.originalPath, { overwrite: false }).catch(() => {});
-                db.prepare("UPDATE recovery_items SET status='restored_after_error' WHERE id=?").run(displaced.id);
+                try {
+                    await recoveryFileIO.copyVerifiedFile(displaced.backupPath, displaced.originalPath);
+                    db.prepare("UPDATE recovery_items SET status='restored_after_error' WHERE id=?").run(displaced.id);
+                    await fs.unlink(displaced.backupPath).catch(cleanup =>
+                        log(`[RECOVERY] Restored displaced file, but leftover copy #${displaced.id} could not be removed: ${cleanup.message}`, 'WARN'));
+                } catch (rollbackError) {
+                    log(`[RECOVERY] CRITICAL: Restore rollback failed. Existing chapter is preserved as Recovery #${displaced.id}: ${rollbackError.message}`, 'ERROR');
+                    throw new Error(`Restore failed: ${error.message}. The displaced chapter remains in Recovery #${displaced.id}; rollback failed: ${rollbackError.message}`, { cause: error });
+                }
             }
             throw new Error(`Could not restore file: ${error.message}`);
         }
-        db.prepare("UPDATE recovery_items SET status='restored' WHERE id=?").run(item.id);
-        log(`[RECOVERY] Restored Recovery #${item.id} to ${destinationRole}: ${item.original_path}.${displaced ? ` Displaced library chapter saved in Recovery #${displaced.id}.` : ''}`);
+        try {
+            db.prepare("UPDATE recovery_items SET status='restored' WHERE id=? AND status='available'").run(item.id);
+        } catch (error) {
+
+            log(`[RECOVERY] CRITICAL: Restore #${item.id} was copied, but its status could not be saved. Both copies were preserved: ${error.message}`, 'ERROR');
+            throw new Error(`Restored CBZ was verified, but Recovery status could not be saved. Both copies were kept: ${error.message}`, { cause: error });
+        }
+        await fs.unlink(item.backup_path).catch(error =>
+            log(`[RECOVERY] Restored #${item.id}, but its redundant backup could not be removed: ${error.message}`, 'WARN'));
+        log(`[RECOVERY] Restored Recovery #${item.id} to ${destinationRole}: ${item.original_path}.${displaced ? ` ${item.recovery_kind === 'pre-edit' ? 'Current edited CBZ' : 'Displaced library chapter'} saved in Recovery #${displaced.id}.` : ''}`);
         recordHistory({ category: 'recovery', action: 'restored', origin: 'manual', series: item.series,
             filePath: item.original_path, relatedPath: item.backup_path, recoveryId: item.id,
-            summary: `Restored Recovery #${item.id} to ${destinationRole}: ${item.original_path}.${displaced ? ` The displaced library chapter was moved to Recovery #${displaced.id}.` : ''}`,
-            details: { restoredRecoveryId: item.id, displacedRecoveryId: displaced?.id || null, destinationRole } });
+            summary: `Restored Recovery #${item.id} to ${destinationRole}: ${item.original_path}.${displaced ? ` ${item.recovery_kind === 'pre-edit' ? 'The current edited CBZ' : 'The displaced library chapter'} was moved to Recovery #${displaced.id}.` : ''}`,
+            details: {restoredRecoveryId:item.id,displacedRecoveryId:displaced?.id || null,
+                destinationRole,originalIssueKind:item.origin_issue_kind||'',
+                originalRecoveryAction:item.recovery_action||''} });
         return { success: true, restoredId: item.id, displacedRecoveryId: displaced?.id || null,
             restoredFilename: path.basename(item.original_path), restoredPath: item.original_path,
             message: displaced
-                ? `Recovery #${item.id} was restored to the library: ${item.original_path}. The displaced library chapter was saved to Recovery #${displaced.id}.`
+                ? `Recovery #${item.id} was restored to ${destinationRole}: ${item.original_path}. ${item.recovery_kind === 'pre-edit' ? 'The edited CBZ' : 'The displaced library chapter'} was saved to Recovery #${displaced.id}.`
                 : `Recovery #${item.id} was restored to ${destinationRole}: ${item.original_path}.` };
     } finally {
         endQcMutation();
     }
 }
 
+function recoveryProtectsPendingLooseCleanup(item) {
+    if (!item || item.recovery_kind !== 'loose-source' || typeof qcDb === 'undefined') return false;
+    return Boolean(qcDb.prepare(`SELECT 1 FROM qc_loose_chapters
+        WHERE path=? AND status='cleanup_pending' AND reason LIKE ? LIMIT 1`)
+        .get(path.resolve(item.original_path),`Recovery #${item.id}:%`));
+}
+
 async function deleteRecoveryItem(id) {
     const item = db.prepare("SELECT * FROM recovery_items WHERE id=? AND status='available'").get(Number(id));
     if (!item) throw new Error('Recovery item not found or already removed.');
     validateRecoveryPaths(item, { requireOriginal: false });
+    if (recoveryProtectsPendingLooseCleanup(item)) throw new Error('This Recovery backup is protecting unfinished original-folder cleanup. It cannot be deleted until that cleanup finishes.');
     const backupPresence = getPathPresence(item.backup_path);
     if (backupPresence === null) throw new Error('The Recovery storage location is not accessible or its contents cannot be verified. The record was left unchanged.');
     if (backupPresence === false) {
@@ -7109,9 +9442,12 @@ async function deleteRecoveryItem(id) {
         return { success: true };
     }
 
-    const stat = await fs.lstat(item.backup_path);
-    if (!stat.isFile()) throw new Error('Recovery backup is not a regular CBZ file. Nothing was deleted.');
-    await fs.unlink(item.backup_path);
+    if (item.recovery_kind === 'loose-source') await removeRecoveryLooseFolder(item);
+    else {
+        const stat = await fs.lstat(item.backup_path);
+        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Recovery backup is not a regular CBZ file. Nothing was deleted.');
+        await fs.unlink(item.backup_path);
+    }
     db.prepare("UPDATE recovery_items SET status='deleted' WHERE id=?").run(item.id);
     log(`[RECOVERY] Permanently deleted "${path.basename(item.backup_path)}" at the user's request.`);
     recordHistory({ category: 'recovery', action: 'deleted_permanently', origin: 'manual', series: item.series,
@@ -7120,7 +9456,7 @@ async function deleteRecoveryItem(id) {
     return { success: true };
 }
 
-async function bulkRecoveryAction(ids, action) {
+async function bulkRecoveryAction(ids, action, { acknowledgeDamagedRestore = false } = {}) {
     if (!['restore', 'delete'].includes(action)) throw new Error('Recovery action must be restore or delete.');
     if (!Array.isArray(ids)) throw new Error('Recovery item IDs are required.');
     const uniqueIds = [...new Set(ids.map(Number).filter(id => Number.isSafeInteger(id) && id > 0))];
@@ -7131,7 +9467,7 @@ async function bulkRecoveryAction(ids, action) {
     for (let index = 0; index < uniqueIds.length; index++) {
         const id = uniqueIds[index];
         try {
-            if (action === 'restore') await restoreRecoveryItem(id);
+            if (action === 'restore') await restoreRecoveryItem(id, {acknowledgeDamagedRestore});
             else await deleteRecoveryItem(id);
             completed++;
         } catch (error) {
@@ -7158,6 +9494,7 @@ async function purgeExpiredRecovery() {
     for (const item of items) {
         const created = Date.parse(item.created_at);
         if (!Number.isFinite(created) || created >= threshold) continue;
+        if (recoveryProtectsPendingLooseCleanup(item)) continue;
         let recoveryRoot;
         try { ({ recoveryRoot } = validateRecoveryPaths(item, { requireOriginal: false })); }
         catch (error) {
@@ -7168,19 +9505,22 @@ async function purgeExpiredRecovery() {
         if (presence === null) continue;
         if (presence === true) {
             try {
-                const stat = await fs.lstat(item.backup_path);
-                if (!stat.isFile()) {
-                    log(`[RECOVERY] Skipped non-regular backup file #${item.id}.`, 'WARN');
-                    continue;
+                if (item.recovery_kind === 'loose-source') {
+                    await removeRecoveryLooseFolder(item);
+                } else {
+                    const stat = await fs.lstat(item.backup_path);
+                    if (!stat.isFile() || stat.isSymbolicLink()) {
+                        log(`[RECOVERY] Skipped non-regular backup file #${item.id}.`, 'WARN');
+                        continue;
+                    }
+                    const actualRoot = await fs.realpath(recoveryRoot);
+                    const actualBackup = await fs.realpath(item.backup_path);
+                    if (!isWithin(actualRoot, actualBackup) || samePath(actualRoot, actualBackup)) {
+                        log(`[RECOVERY] Skipped backup outside the resolved Recovery root (#${item.id}).`, 'WARN');
+                        continue;
+                    }
+                    await fs.unlink(item.backup_path);
                 }
-
-                const actualRoot = await fs.realpath(recoveryRoot);
-                const actualBackup = await fs.realpath(item.backup_path);
-                if (!isWithin(actualRoot, actualBackup) || samePath(actualRoot, actualBackup)) {
-                    log(`[RECOVERY] Skipped backup outside the resolved Recovery root (#${item.id}).`, 'WARN');
-                    continue;
-                }
-                await fs.unlink(item.backup_path);
             } catch (error) {
                 log(`[RECOVERY] Could not expire backup #${item.id}: ${error.message}`, 'WARN');
                 continue;
@@ -7294,6 +9634,8 @@ async function inspectPipelineQcArchive(filePath) {
     const { destRoot } = getRoots();
     const absolute = path.resolve(filePath);
     if (!destRoot || !isWithin(destRoot, absolute) || path.extname(absolute).toLowerCase() !== '.cbz') return null;
+
+    if (path.relative(destRoot,absolute).split(/[\\/]+/).some(part => part.toLowerCase().startsWith('.panelkeeper-'))) return null;
     const stats = await fs.stat(absolute).catch(() => null);
     if (!stats?.isFile()) return null;
     const series = seriesNameFromPath(absolute, destRoot);
@@ -7325,6 +9667,9 @@ async function inspectPipelineQcArchive(filePath) {
     }
     try {
         const archive = await zip.readZipDirectory(absolute);
+        const quality = await inspectPageQualityForPath(absolute, { directory: archive });
+        issues.push(...pageQuality.issueKinds(quality));
+        if (quality.summary) reason += ` ${quality.summary}`;
         if (getComicInfoPolicy(series) !== 'leave' && archive.entries.some(item => zip.isComicInfo(item.name))) issues.push('has_xml');
         const unsupported = unsupportedImagesInDirectory(archive);
         if (unsupported.length) {
@@ -7346,6 +9691,149 @@ async function inspectPipelineQcArchive(filePath) {
     const visibleIssues = dismissed ? [] : filterDismissedQcIssues(absolute, stats.size, Math.floor(stats.mtimeMs), issues);
     return visibleIssues.length ? {series,file:name,path:absolute,issues:visibleIssues,reason} : null;
 }
+
+const looseChapters = createLooseChapterService({
+    db, qcDb, getRoots, getSetting,
+    parseChapter: (file, series) => parseSeriesChapter(file, series),
+    findExistingLibraryChapter: async (series, chapterKey) => {
+        const { destRoot } = getRoots();
+        if (!destRoot || !series || !chapterKey) return null;
+        return (await buildChapterIndex(path.resolve(destRoot, series), series)).get(chapterKey) || null;
+    },
+    buildDestination: (folder, series, chapter) => buildChapterDestination(folder,series,chapter,{persistSpecial:false}),
+    queueConflict: (source,destination,series,chapter,reason,comparison) =>
+        savePendingConflict(source,destination,series,chapter,reason,comparison),
+    readZip: file => zip.readZipDirectory(file),
+
+    recoveryMove: async (createdCbz, series, looseFolder, {manual=false,sourceSignature='',intendedCbz=createdCbz}={}) => {
+        if (!manual && (getSetting('autoQC','false') !== 'true' || getSetting('autoQCProcessLooseChapters','false') !== 'true')) {
+            throw new Error('Automatic loose chapter processing has been switched off.');
+        }
+        const original=path.resolve(looseFolder);
+        const {destRoot,sourceRoot}=getRoots();
+        const allowed=[destRoot,sourceRoot].filter(Boolean).some(root=>
+            isWithin(root,original) && !samePath(root,original) &&
+            !path.relative(root,original).split(/[\\/]+/).some(part=>part.toLowerCase().startsWith('.panelkeeper-')));
+        if (!destRoot || !allowed) throw new Error('The loose chapter source is outside configured library/Downloads roots.');
+        const stat=await fs.lstat(original);
+        if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('The original chapter must be a normal folder.');
+        const originalRoot=[destRoot,sourceRoot].filter(Boolean).find(root=>isWithin(root,original));
+        const [realRoot,realOriginal]=await Promise.all([fs.realpath(originalRoot),fs.realpath(original)]);
+        if (!isWithin(realRoot,realOriginal)) throw new Error('The original chapter folder resolves outside its configured root.');
+        const before=await inspectLooseChapterFolder(original);
+        if (!before.eligible || !sourceSignature || before.signature!==sourceSignature) {
+            throw new Error('Original source folder changed before Recovery. Nothing was moved.');
+        }
+        const now=new Date();
+        const day=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+        const backupRoot=path.join(path.resolve(destRoot),'.panelkeeper-recovery',day,String(series||'Unsorted').replace(/[\\/]/g,'_'));
+        await fs.ensureDir(backupRoot);
+        const [realRecoveryRoot,realBackupParent]=await Promise.all([
+            fs.realpath(path.join(path.resolve(destRoot),'.panelkeeper-recovery')),
+            fs.realpath(backupRoot)
+        ]);
+        if (!isWithin(realRecoveryRoot,realBackupParent)) throw new Error('The Recovery destination resolves outside configured library Recovery.');
+        const backupPath=path.join(backupRoot,`${Date.now()}-${crypto.randomBytes(4).toString('hex')}-loose-${path.basename(original)}`);
+        let savedId=null;
+        let manifest=null;
+        try {
+
+            manifest=await looseRecoveryCopy.createVerifiedCopy(original,backupPath);
+            const latest=await inspectLooseChapterFolder(original);
+            if (!latest.eligible || latest.signature!==sourceSignature) throw new Error('Loose chapter changed during backup verification.');
+            await looseRecoveryCopy.verifyDirectory(backupPath,manifest);
+            const size=manifest.reduce((total,item)=>total+item.size,0);
+            const entry=db.prepare(`INSERT INTO recovery_items
+                (original_path,backup_path,series,created_at,size,status,recovery_kind,recovery_action,recovery_reason)
+                VALUES (?,?,?,?,?,'available','loose-source','loose_chapter_source_archived',?)`).run(
+                    original,backupPath,series,now.toISOString(),size,
+                    `Verified original image folder ${path.basename(original)} copied before publishing ${path.basename(intendedCbz)}.`);
+            savedId=Number(entry.lastInsertRowid);
+            try { recordHistory({category:'recovery',action:'loose_chapter_source_archived',origin:manual?'manual':'automatic',
+                series,filePath:original,relatedPath:backupPath,recoveryId:savedId,
+                summary:`Original folder verified and copied to Recovery #${savedId} before publishing ${path.basename(intendedCbz)}.`}); }
+            catch(error) { log(`[RECOVERY] Backup #${savedId} saved; History write failed: ${error.message}`,'WARN'); }
+            return {id:savedId,originalPath:original,backupPath,size,manifest};
+        } catch(error) {
+
+            if (savedId===null && manifest) {
+                try { await fs.remove(backupPath); }
+                catch(cleanupError) { log(`[RECOVERY] Unindexed provisional backup retained at ${backupPath}: ${cleanupError.message}`,'ERROR'); }
+            }
+            throw error;
+        }
+    },
+    recoveryUndo: async (saved,looseFolder) => {
+        if (!saved?.id || !saved.backupPath || path.resolve(saved.originalPath)!==path.resolve(looseFolder)) {
+            throw new Error('Invalid loose-chapter Recovery rollback request.');
+        }
+        validateRecoveryPaths({original_path:saved.originalPath,backup_path:saved.backupPath,recovery_kind:'loose-source'});
+
+        await looseRecoveryCopy.verifyDirectory(saved.originalPath,saved.manifest);
+        await looseRecoveryCopy.verifyDirectory(saved.backupPath,saved.manifest);
+        await removeRecoveryLooseFolder({original_path:saved.originalPath,backup_path:saved.backupPath,recovery_kind:'loose-source'});
+        db.prepare("UPDATE recovery_items SET status='restored_after_error' WHERE id=? AND status='available'").run(saved.id);
+        recordHistory({category:'recovery',action:'loose_chapter_source_rollback',origin:'system',
+            filePath:saved.originalPath,relatedPath:saved.backupPath,recoveryId:saved.id,
+            summary:`Uncommitted loose-chapter conversion cancelled; provisional Recovery #${saved.id} removed, original folder untouched.`});
+    },
+    recoveryFinalize: async (saved,looseFolder) => {
+        if (!saved?.id || path.resolve(saved.originalPath)!==path.resolve(looseFolder)) throw new Error('Invalid source-cleanup request.');
+        const row=db.prepare("SELECT * FROM recovery_items WHERE id=? AND status='available' AND recovery_kind='loose-source'").get(saved.id);
+        if (!row || path.resolve(row.original_path)!==path.resolve(looseFolder) ||
+            path.resolve(row.backup_path)!==path.resolve(saved.backupPath)) {
+            throw new Error('Verified available Recovery record not found; original folder was not cleaned.');
+        }
+        validateRecoveryPaths(row);
+        const {destRoot,sourceRoot}=getRoots();
+        const configuredRoot=[destRoot,sourceRoot].filter(Boolean).find(root=>isWithin(root,looseFolder));
+        const parent=path.dirname(path.resolve(looseFolder));
+        const [realRoot,realParent]=await Promise.all([fs.realpath(configuredRoot),fs.realpath(parent)]);
+        if (!isWithin(realRoot,realParent)) throw new Error('Source folder parent resolves outside configured storage; cleanup refused.');
+
+        const looseRecord=qcDb.prepare("SELECT folder_birthtime,updated_at,status FROM qc_loose_chapters WHERE path=?").get(path.resolve(looseFolder));
+        if (!looseRecord || looseRecord.status!=='cleanup_pending') throw new Error('Source-cleanup state is not pending; deletion refused.');
+        const sourceStat=await fs.lstat(looseFolder).catch(error => {
+            if (error.code==='ENOENT') return null;
+            throw error;
+        });
+        const currentBirthtime=folderBirthtime(sourceStat);
+        if (sourceStat && looseRecord.folder_birthtime > 0 && currentBirthtime > 0 && currentBirthtime!==looseRecord.folder_birthtime) {
+            throw new Error('Source folder was replaced by a new download; prior cleanup must not delete it.');
+        }
+
+        if (sourceStat && !looseRecord.folder_birthtime &&
+            (!currentBirthtime || currentBirthtime > Date.parse(looseRecord.updated_at) + 1000)) {
+            throw new Error('The original source folder could not be identified safely; cleanup refused.');
+        }
+
+        const result=await looseRecoveryCopy.cleanupVerifiedSource(looseFolder,row.backup_path,{expectedBirthtime:looseRecord.folder_birthtime||currentBirthtime||0});
+        recordHistory({category:'recovery',action:'loose_chapter_source_cleaned',origin:'system',
+            series:row.series,filePath:looseFolder,relatedPath:row.backup_path,recoveryId:row.id,
+            summary:`Removed original image folder after verified CBZ handoff; Recovery #${row.id} remains available.`});
+        return result;
+    },
+    getLooseRecovery: id => db.prepare("SELECT * FROM recovery_items WHERE id=? AND status='available' AND recovery_kind='loose-source'").get(id),
+    incomingCommitted: async cbzPath => {
+
+        let present;
+        try { present=await fs.lstat(cbzPath); }
+        catch(error) {
+            if (error.code!=='ENOENT') throw error;
+            return true;
+        }
+        if (!present.isFile() || present.isSymbolicLink()) return false;
+        return Boolean(db.prepare("SELECT 1 FROM pending_conflicts WHERE source_path=? AND status='pending' LIMIT 1").get(path.resolve(cbzPath)));
+    },
+    recordIssue: recordFileIssue,
+    applyComicInfoPolicy: (filePath, series, chapter) => applyComicInfoPolicyToIncoming(filePath, series, chapter, {generatedArchive:true}),
+    resolveIssue: folder => db.prepare("UPDATE file_issues SET status='resolved', updated_at=? WHERE path=? AND kind='loose_chapter' AND status='pending'")
+        .run(new Date().toISOString(),path.resolve(folder)),
+    recordHistory, log,
+    processIncoming: (folder, series, file) => incomingChapterContext.run({ isIncomingImport:true }, () =>
+        processFiles(folder,series,getRoots().destRoot,{ onlyFiles:[file], verifiedGeneratedCbz:true })),
+    runMutation: async task => { beginQcMutation(); try { return await task(); } finally { endQcMutation(); } }
+});
 
 async function runPipelineQcWorker() {
     if (pipelineQcWorkerRunning) return;
@@ -7455,6 +9943,36 @@ async function runPipelineQcWorker() {
                 }
             }
             await flush();
+
+            if (includeExistingFindings && getAutomaticQcActions(getSetting).removeBlacklistedPages) {
+                let afterPath = '';
+                const selectRechecked = qcDb.prepare(`SELECT path,issue_id,size,mtime FROM qc_blacklist_recheck_queue
+                    WHERE path>? ORDER BY path LIMIT 100`);
+                const dropRechecked = qcDb.prepare('DELETE FROM qc_blacklist_recheck_queue WHERE path=?');
+                while (String(getSetting('autoQC','false')) === 'true' &&
+                    getSetting('autoQCRemoveBlacklistedPages','false') === 'true') {
+                    await yieldToPipeline();
+                    const rows = selectRechecked.all(afterPath);
+                    if (!rows.length) break;
+                    for (const record of rows) {
+                        afterPath = record.path;
+                        await yieldToPipeline();
+                        if (String(getSetting('autoQC','false')) !== 'true' ||
+                            getSetting('autoQCRemoveBlacklistedPages','false') !== 'true') break;
+                        try {
+                            const result = await processRecheckedBlacklistAttention(record);
+                            if (result.removed) repaired++;
+                        } catch (error) {
+                            log(`[QC RECHECK BLACKLIST] ${path.basename(record.path)} left for Attention: ${error.message}`, 'WARN');
+                        } finally {
+
+                            dropRechecked.run(record.path);
+                        }
+                    }
+                    if (rows.length < 100) break;
+                    await new Promise(resolve=>setImmediate(resolve));
+                }
+            }
             if (getAutomaticQcActions(getSetting).resolveDuplicates) {
                 for (const directory of duplicateDirs) {
                     await yieldToPipeline();
@@ -7477,6 +9995,21 @@ async function runPipelineQcWorker() {
                     }
                     await new Promise(resolve => setImmediate(resolve));
                 }
+            }
+
+            if (includeExistingFindings && getSetting('autoQC','false') === 'true' &&
+                getSetting('autoQCProcessLooseChapters','false') === 'true') {
+                const loose = await looseChapters.processPending({
+                    includeLibrary: getSetting('autoQCLooseLibrary','true') === 'true',
+                    includeDownloads: getSetting('autoQCLooseDownloads','false') === 'true',
+
+                    onLibraryPackaged: async file => { await inspect(file); await flush(); }
+                });
+                repaired += loose.processed;
+                routed += loose.review;
+                if (loose.processed || loose.review) sendNotification(
+                    `PanelKeeper Automatic QC processed ${loose.processed} loose chapter folder(s), and sent ${loose.review} folder(s) to Attention or Chapter Conflicts for review. Original image folders were archived to Recovery.`,
+                    {event:'loose_chapters_processed'}).catch(error => log(`Loose chapter summary notification failed: ${error.message}`, 'WARN'));
             }
             recordHistory(automaticQcHistory({ mode: activePass.mode, startedAt: activePass.startedAt,
                 candidateFiles: activePass.candidateFiles, filesVisited: activePass.visited,
@@ -7504,6 +10037,7 @@ async function runPipelineQcWorker() {
         log(`[AUTOMATIC QC] Pass could not complete: ${error.stack || error.message}`, 'ERROR');
     } finally {
         pipelineQcWorkerRunning = false;
+        flushBrokenRecoveryAlerts();
         if (pipelineQcWorkerRequested) setImmediate(runPipelineQcWorker);
     }
 }
@@ -7602,6 +10136,7 @@ async function runPipeline({ origin = 'automatic' } = {}) {
         } finally {
             pipelinePromise = null;
             pipelineOrigin = 'automatic';
+            flushAttentionAlerts();
             setImmediate(processCoverJobs);
             if (completedNormally) {
 
@@ -7627,14 +10162,54 @@ module.exports = {
     auditAndFixLibrary,
     applyComicInfoPolicyToLibrary,
     scanLibraryHealth,
+    listLooseChapterFindings: options => looseChapters.list(options),
+    processQcLooseChapter: async filePath => {
+        const target = path.resolve(String(filePath || ''));
+        const row = qcDb.prepare("SELECT path FROM qc_loose_chapters WHERE path=? AND scope='library' AND status='pending'").get(target);
+        if (!row) throw new Error('This loose chapter is no longer pending in QC. Refresh results.');
+        const result = await looseChapters.processAttentionFolder(row.path);
+        return {success:result === 'processed' || result === 'conflict', result};
+    },
+    processAttentionLooseChapter: async issueId => {
+        const id = Number(issueId);
+        if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Choose a valid Attention record.');
+        const issue = db.prepare("SELECT id,path,kind FROM file_issues WHERE id=? AND status='pending'").get(id);
+        if (!issue || issue.kind !== 'loose_chapter') throw new Error('The selected Attention record is not a pending loose chapter.');
+        const result = await looseChapters.processAttentionFolder(issue.path);
+        return {success: result==='processed' || result==='conflict', result,
+            message: result==='processed' ? 'Loose chapter packaged. Original image folder moved to Recovery; generated CBZ follows normal chapter processing.' :
+                result==='conflict' ? 'Packaged chapter was sent to Chapter Conflicts for the winner to be selected.' :
+                result==='retry' ? 'Temporary storage lock. The original folder is unchanged and will be retried by the next scheduled pipeline.' :
+                'This loose chapter still requires review. See its updated reason in Attention.'};
+    },
+    dismissLooseChapterFinding: filePath => {
+        const target = path.resolve(String(filePath || ''));
+        const row = qcDb.prepare("SELECT * FROM qc_loose_chapters WHERE path=? AND status IN ('pending','review')").get(target);
+        if (!row) throw new Error('Loose chapter finding not found.');
+        const now = new Date().toISOString();
+        const linkedAttention = db.prepare("SELECT id FROM file_issues WHERE path=? AND kind='loose_chapter' AND status='pending'").get(target);
+        qcDb.prepare("UPDATE qc_loose_chapters SET status='ignored', updated_at=? WHERE path=?")
+            .run(now,target);
+        const attentionChanged = db.prepare("UPDATE file_issues SET status='ignored', updated_at=? WHERE path=? AND kind='loose_chapter' AND status='pending'")
+            .run(now,target).changes;
+        recordHistory({category:'qc',action:'loose_chapter_ignored',origin:'manual',series:row.series,filePath:row.path,
+            summary:`Marked loose chapter folder ${path.basename(row.path)} as Not an Issue.`,
+            details:{previousQcStatus:row.status,sourceSignature:row.signature,
+                attentionId:attentionChanged ? linkedAttention?.id : null,
+                attentionDismissedAt:attentionChanged ? now : null}});
+        return {success:true};
+    },
     startQcScan,
+    cancelQcScan,
     resetQcFileCache,
     isQcScanRunning: () => Boolean(activeQcJob && activeQcJob.status === 'running'),
     resumeInterruptedQcScan,
+    getLastExplicitQcStopAt,
     getQcScanStatus,
     getLatestQcScanStatus,
     getQcIssueSummary,
     getQcResults,
+    invalidateQcAfterReviewDismiss: qcReviewCache.invalidate,
     dismissQcIssue,
     dismissQcIssues,
     getIssueProposal,
@@ -7643,6 +10218,7 @@ module.exports = {
     getConflictProposal,
     getConflictSourceLocation,
     getQcSeriesFilters,
+    getQcFacets,
     getIssueSeriesFilters,
     getSeriesPendingCounts,
     fixLibraryIssues,
@@ -7654,7 +10230,34 @@ module.exports = {
     setManualChaptersForIssues,
     deleteFileIssue,
     convertJxlAttentionIssue,
+    cleanAttentionImagePages,
+    decideAttentionImagePage,
+    undoAttentionImagePageFine,
+    inspectPageQualityForPath,
+    changeImageFamily,
+    listBlacklistedImages,
+    addStudioQueueItems,
+    listStudioQueue,
+    changeStudioQueueItem,
+    moveStudioQueueItem,
+    groupStudioQueueItems,
+    removeStudioQueueItem,
+    blacklistedImageThumbnail,
+    editBlacklistedImage,
+    deleteBlacklistedImage,
+    addBlacklistedImagePage,
+    listWhitelistedImages,
+    whitelistedImageThumbnail,
+    editWhitelistedImage,
+    deleteWhitelistedImage,
+    addWhitelistedImagePage,
+    queueRecheckedBlacklistAttention,
     getIssueArchivePages,
+    getIssueArchivePageFindings, refreshIssueArchivePageFindings,
+    getQcArchivePageFindings,
+    recheckQcImageFindings,
+    startQcBulkPageRecheck,
+    qcBulkPageRecheckStatus,
     getIssueArchivePage,
     deleteIssueArchivePage,
     reorderIssueArchivePages,
@@ -7669,11 +10272,13 @@ module.exports = {
     restoreRecoveryItem,
     deleteRecoveryItem,
     bulkRecoveryAction,
+    recoveryNeedsDamageAcknowledgment,
     getPathStatus,
     getPathPresence,
     scanSeries,
     listLibrarySeries,
     getLibraryOverviewStats,
+    getOverviewLibraryStats,
     getLibrarySeriesDetail,
     startLibraryCatalogScan,
     resumeLibraryCatalogScan,
@@ -7682,6 +10287,7 @@ module.exports = {
     refreshLibrarySeriesForCompletion,
     setLibrarySeriesMetadata,
     getSeriesVolumeMode,
+    calculateVolumeAwareMissingChapterNumbers,
     setSeriesVolumeMode,
     getGlobalIgnoredTerms,
     setGlobalIgnoredTerms,
@@ -7693,6 +10299,7 @@ module.exports = {
     parseChapterRangeInput,
     renameSeriesVolumeMode,
     parseSeriesChapter,
+    parseSeriesChapterLabel,
     renameLibrarySeries,
     deleteLibraryChaptersToRecovery,
     renameLibraryChapter,
