@@ -8,6 +8,7 @@ const db = require('./database');
 const qcDb = require('./qc-database');
 const manager = require('./manager');
 const activityHistory = require('./utils/activity-history');
+const wantedFeed = require('./utils/wanted-chapter-feed').makeWantedFeed({db,manager});
 const { isJxlPage, previewJxlEntry } = require('./utils/jxl-preview-utils');
 const { resolveSchedulerTimezone, schedulerDateValue, elapsedSecondsBetween, resolveElapsedSeconds, calculateNextCronRun, describeCronSchedule, parseScheduleStartTime, buildPresetCron, normalizeScheduleStartTime, cronRunsAtMidnight, inferSchedulePreset } = require('./utils/scheduler-utils');
 
@@ -30,8 +31,11 @@ app.use((req, res, next) => {
     next();
 });
 
+app.get('/wanted.html', (req,res)=>res.redirect(302,'/wanted'));
 app.use(express.static(PUBLIC_DIR, { index: false, fallthrough: true }));
 app.get('/', (req, res) => res.sendFile(INDEX_PATH));
+
+app.get('/wanted', (req,res)=>res.sendFile(path.join(PUBLIC_DIR,'wanted.html')));
 app.get('/favicon.ico', (req, res) => res.status(204).end());
 
 function asyncRoute(handler) {
@@ -132,8 +136,12 @@ function checkAutomaticFullQcSchedule() {
         const { destRoot } = manager.getRoots();
         if (!destRoot || !fs.existsSync(destRoot)) return;
         const intervalHours = Math.max(1,Math.min(720,Number(manager.getSetting('autoQCIntervalHours','168')) || 168));
-        const previous = Date.parse(manager.getSetting('lastAutoQC',''));
-        if (Number.isFinite(previous) && Date.now()-previous < intervalHours*3600000) return;
+
+        const lastCompleted = Date.parse(manager.getSetting('lastAutoQC',''));
+        const lastStopped = Date.parse(manager.getLastExplicitQcStopAt());
+        const previous = Math.max(Number.isFinite(lastCompleted) ? lastCompleted : 0,
+            Number.isFinite(lastStopped) ? lastStopped : 0);
+        if (previous && Date.now()-previous < intervalHours*3600000) return;
         const job = manager.startQcScan({ reason:'scheduled full QC inspection', autoFix:false, useCache:true });
         if (!job.alreadyRunning) manager.log(`Started independent, detection-only full-library QC inspection (${intervalHours}-hour schedule).`);
     } catch (error) { manager.log(`Automatic full QC inspection was not started: ${error.message}`, 'WARN'); }
@@ -148,7 +156,7 @@ function getSchedulerTimezone() {
 }
 
 function getSchedulerStatus() {
-    const cronSchedule = String(manager.getSetting('cronSchedule', '30 2,6,10,14,18,22 * * *')).trim();
+    const cronSchedule = String(manager.getSetting('cronSchedule', '')).trim();
     const schedulePreset = String(manager.getSetting('schedulePreset', '') || '');
     let nextRunAt = null;
     let taskStatus = 'unavailable';
@@ -240,7 +248,7 @@ function refreshScheduler() {
     }
     scheduledNextRunAt = null;
     scheduledNextRunError = '';
-    let schedule = String(manager.getSetting('cronSchedule', '30 2,6,10,14,18,22 * * *')).trim();
+    let schedule = String(manager.getSetting('cronSchedule', '')).trim();
     const timezone = getSchedulerTimezone();
     if (String(manager.getSetting('schedulePreset', '') || '') === 'off') {
         saveSchedulerState({ cronSchedule: '', schedulePreset: 'off' });
@@ -344,6 +352,11 @@ function refreshScheduler() {
 
 app.get('/api/health', (req, res) => res.json({ ok: true, running: manager.isPipelineRunning(), version: require('./package.json').version }));
 
+app.get('/api/history/facets', (req,res)=>{
+    try {res.json(activityHistory.facets({...req.query,timeZone:getSchedulerTimezone()}));}
+    catch(error){sendError(res,error,400);}
+});
+
 app.get('/api/history', (req, res) => {
     try {
         const timezone = getSchedulerTimezone();
@@ -355,6 +368,9 @@ app.post('/api/history/:id/undo-qc', (req, res) => {
     try { res.json(activityHistory.undoQcDismissal(req.params.id)); }
     catch (error) { sendError(res, error, 409); }
 });
+app.post('/api/history/:id/undo-page-fine', asyncRoute(async (req, res) => {
+    res.json(await manager.undoAttentionImagePageFine(req.params.id));
+}));
 
 app.get('/api/logs', (req, res) => {
     try {
@@ -372,7 +388,7 @@ app.get('/api/overview', (req, res) => {
             pendingConflicts: db.prepare("SELECT COUNT(*) AS count FROM pending_conflicts WHERE status='pending'").get().count,
             pendingIssues: db.prepare("SELECT COUNT(*) AS count FROM file_issues WHERE status='pending'").get().count,
             recoveryItems: db.prepare("SELECT COUNT(*) AS count FROM recovery_items WHERE status='available'").get().count,
-            library: manager.getLibraryOverviewStats(),
+            library: manager.getOverviewLibraryStats(),
             schedule: getSchedulerStatus(),
             reconciledConflictIds: conflictCleanup.removedIds || [],
             databasePath: db.name,
@@ -468,13 +484,13 @@ const { settingHistory } = require('./utils/history-setting-labels');
 const { unsupportedImagesInDirectory, describeUnsupportedImages } = require('./utils/image-format-utils');
 
 const notificationSettingKeys = [
-    'notifyPipelineCompleted', 'notifyPipelineFailed', 'notifyPipelineNotRun', 'notifyAttention', 'notifyConflicts', 'notifyQC', 'notifyCompletedChapterMissing',
+    'notifyPipelineCompleted', 'notifyPipelineFailed', 'notifyPipelineNotRun', 'notifyAttention', 'notifyConflicts', 'notifyQC', 'notifyCompletedChapterMissing', 'notifyBrokenPagesRecovered', 'notifyLooseChaptersProcessed',
     'notifyIncludeDuration', 'notifyIncludeFolderSummary', 'notifyIncludeFailureDetails',
     'notifyIncludeMetadata', 'notifyIncludeTimestamp', 'notifyIncludeTestId'
 ];
 const allowedSettings = new Set([
     'sourceRoot', 'destination', 'sourceFolderMode', 'webhookUrl', 'cronSchedule', 'pipelineOrder',
-    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'historyAutoPrune', 'historyRetentionDays', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'logRetention', 'schedulerTimezone',
+    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'historyRetentionDays', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'logRetention', 'schedulerTimezone',
     'logFileMaxMB', 'minimumFileAgeSeconds', ...notificationSettingKeys
 ]);
 app.post('/api/settings', (req, res) => {
@@ -498,10 +514,10 @@ app.post('/api/settings', (req, res) => {
                 return sendError(res, new Error('Automatic QC actions must be enabled or disabled.'), 400);
             }
         }
-        if (['recoveryAutoExpire', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers'].includes(key) && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
+        if (['recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers'].includes(key) && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
             return sendError(res, new Error('Setting must be enabled or disabled.'), 400);
         }
-        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
+        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
         if (key === 'historyRetentionDays' && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 3650)) {
             return sendError(res, new Error('History retention must be from 1 to 3650 days.'), 400);
         }
@@ -696,12 +712,45 @@ app.get('/api/conflicts/filters', (req, res) => {
     } catch (error) { sendError(res, error); }
 });
 
+async function queuedPathPresence(paths, timeoutMs = 1800) {
+    const unique = [...new Set(paths.filter(Boolean).map(value => path.resolve(value)))];
+    if (!unique.length) return new Map();
+    const { sourceRoot, destRoot } = manager.getRoots();
+    const roots = [sourceRoot, destRoot].filter(Boolean).map(value => path.resolve(value));
+    let timer;
+    const check = (async () => {
+        const accessible = await Promise.all(roots.map(async root => {
+            try { return (await fs.stat(root)).isDirectory(); }
+            catch (_) { return false; }
+        }));
+        const values = await Promise.all(unique.map(async candidate => {
+            const inRoot = roots.some((root, i) => accessible[i] && manager.isWithin(root, candidate));
+            if (!inRoot) return null;
+            try { await fs.stat(candidate); return true; }
+            catch (error) { return ['ENOENT','ENOTDIR'].includes(error.code) ? false : null; }
+        }));
+        return new Map(unique.map((candidate, i) => [candidate, values[i]]));
+    })();
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); });
+    const found = await Promise.race([check,timeout]);
+    clearTimeout(timer);
+    return found || new Map();
+}
+
+let queuedChapterListReconciliation = false;
+function reconcileQueuedChaptersAfterListResponse() {
+    if (queuedChapterListReconciliation) return;
+    queuedChapterListReconciliation = true;
+    setImmediate(async () => {
+        try { await manager.reconcileQueuedChapterItems(); }
+        catch (error) { manager.log(`[QUEUE RECHECK] Could not re-evaluate queued chapters: ${error.message}`, 'WARN'); }
+        finally { queuedChapterListReconciliation = false; }
+    });
+}
+
 app.get('/api/conflicts', asyncRoute(async (req, res) => {
     try {
 
-        manager.reconcileMissingConflicts(5000);
-        await manager.reconcileQueuedChapterItems();
-        manager.reconcileMissingConflicts(5000);
         const { page, limit, offset } = getPagination(req);
         const search = String(req.query.search ?? '').slice(0, 200);
         const series = String(req.query.series || '').trim().slice(0, 200);
@@ -713,15 +762,21 @@ app.get('/api/conflicts', asyncRoute(async (req, res) => {
         const total = db.prepare(`SELECT COUNT(*) AS count FROM pending_conflicts WHERE ${where}`).get(...params).count;
         const conflicts = db.prepare(`SELECT * FROM pending_conflicts WHERE ${where} ORDER BY pk_natural_key(target_series), pk_natural_key(chapter_label), id DESC LIMIT ? OFFSET ?`)
             .all(...params, limit, offset);
-        res.json({ items: conflicts.map(item => ({
+        const proposals = conflicts.map(item => manager.getConflictProposal(item, { deferPresence: true }));
+        const presence = await queuedPathPresence(conflicts.flatMap((item,i) =>
+            [item.source_path,item.destination_path,proposals[i].proposedPath]));
+        const checked = value => value ? (presence.get(path.resolve(value)) ?? null) : null;
+        res.json({ items: conflicts.map((item,i) => ({
             ...item,
-            ...manager.getConflictProposal(item),
+            ...proposals[i],
+            proposedExists: proposals[i].proposedIsCurrent ? false : checked(proposals[i].proposedPath),
             source_location: manager.getConflictSourceLocation(item),
-            source_exists: manager.getPathPresence(item.source_path),
-            destination_exists: manager.getPathPresence(item.destination_path),
+            source_exists: checked(item.source_path),
+            destination_exists: checked(item.destination_path),
             source_basename: path.basename(item.source_path),
             destination_basename: path.basename(item.destination_path)
         })), total, page, limit, search, series });
+        reconcileQueuedChaptersAfterListResponse();
     } catch (error) { sendError(res, error); }
 }));
 
@@ -800,10 +855,95 @@ app.post('/api/conflicts/:id/resolve', asyncRoute(async (req, res) => {
     res.json(await manager.resolveConflict(req.params.id, action));
 }));
 
-app.get('/api/issues/:id/pages', asyncRoute(async (req, res) => res.json(await manager.getIssueArchivePages(req.params.id))));
-app.get('/api/issues/:id/pages/:index', asyncRoute(async (req, res) => streamArchiveEntry(res, await manager.getIssueArchivePage(req.params.id, req.params.index))));
+async function withActiveAttentionPage(req, res, action) {
+    try { await action(); }
+    catch (error) {
+        if (error.message === 'Pending Attention item not found.') {
+            return res.status(410).json({ error: 'This Attention item has already been resolved or moved. Refresh Attention.' });
+        }
+        sendError(res, error);
+    }
+}
+app.get('/api/issues/:id/pages', (req, res) => withActiveAttentionPage(req, res, async () => res.json(await manager.getIssueArchivePages(req.params.id))));
+app.get('/api/issues/:id/page-findings', (req, res) => withActiveAttentionPage(req, res, async () => res.json(await manager.getIssueArchivePageFindings(req.params.id))));
+app.post('/api/issues/:id/page-findings/refresh', (req, res) => withActiveAttentionPage(req, res, async () => res.json(await manager.refreshIssueArchivePageFindings(req.params.id))));
+app.get('/api/issues/:id/pages/:index', (req, res) => withActiveAttentionPage(req, res, async () => streamArchiveEntry(res, await manager.getIssueArchivePage(req.params.id, req.params.index))));
 app.delete('/api/issues/:id/pages/:entryIndex', asyncRoute(async (req, res) => res.json(await manager.deleteIssueArchivePage(req.params.id, req.params.entryIndex, req.query.editSession))));
 app.post('/api/issues/:id/pages/reorder', asyncRoute(async (req, res) => res.json(await manager.reorderIssueArchivePages(req.params.id, req.body?.entryOrder, req.body?.editSession))));
+
+app.get('/api/studio/queue', asyncRoute(async (req,res)=>res.json(await manager.listStudioQueue({page:req.query.page,limit:req.query.limit}))));
+app.post('/api/studio/queue', asyncRoute(async (req,res)=>res.json(await manager.addStudioQueueItems(req.body?.items))));
+app.post('/api/studio/queue/group', (req,res)=>{
+    try {res.json(manager.groupStudioQueueItems(req.body?.ids,req.body?.action));}catch(error){sendError(res,error,400);}
+});
+app.post('/api/studio/queue/:id/move', (req,res)=>{
+    try {res.json(manager.moveStudioQueueItem(req.params.id,req.body?.direction));}catch(error){sendError(res,error,400);}
+});
+app.post('/api/studio/queue/:id', (req,res)=>{
+    try {res.json(manager.changeStudioQueueItem(req.params.id,{intent:req.body?.intent}));}catch(error){sendError(res,error,400);}
+});
+app.delete('/api/studio/queue/:id', (req,res)=>{
+    try {res.json(manager.removeStudioQueueItem(req.params.id));}catch(error){sendError(res,error,400);}
+});
+
+app.get('/api/studio/blacklist', (req,res)=>{
+    try {res.json({items:manager.listBlacklistedImages()});}catch(error){sendError(res,error);}
+});
+app.get('/api/studio/blacklist/:id/thumbnail', (req,res)=>{
+    try {
+        const data=manager.blacklistedImageThumbnail(req.params.id);
+        if (!data) return res.status(404).end();
+        res.setHeader('Cache-Control','private, no-store');
+        res.type('webp').end(data);
+    } catch(error){sendError(res,error);}
+});
+app.post('/api/studio/blacklist/pages', asyncRoute(async (req,res)=>{
+    const item=await manager.addBlacklistedImagePage({
+        kind:req.body?.kind,id:req.body?.id,entryIndex:req.body?.entryIndex,
+        side:req.body?.side,category:req.body?.category
+    });
+    res.json(item);
+}));
+app.post('/api/studio/blacklist/:id/family', (req,res)=>{
+    try {res.json(manager.changeImageFamily('blacklist',req.params.id,req.body?.familyId));}
+    catch(error){sendError(res,error,400);}
+});
+app.post('/api/studio/blacklist/:id', (req,res)=>{
+    try{res.json(manager.editBlacklistedImage(req.params.id,{label:req.body?.label,category:req.body?.category}));}
+    catch(error){sendError(res,error,400);}
+});
+app.delete('/api/studio/blacklist/:id', (req,res)=>{
+    try{res.json(manager.deleteBlacklistedImage(req.params.id));}
+    catch(error){sendError(res,error,400);}
+});
+
+app.get('/api/studio/whitelist', (req,res)=>{
+    try {res.json({items:manager.listWhitelistedImages()});}catch(error){sendError(res,error);}
+});
+app.get('/api/studio/whitelist/:id/thumbnail', (req,res)=>{
+    try {
+        const data=manager.whitelistedImageThumbnail(req.params.id);
+        if (!data) return res.status(404).end();
+        res.setHeader('Cache-Control','private, no-store');res.type('webp').end(data);
+    } catch(error){sendError(res,error);}
+});
+app.post('/api/studio/whitelist/pages', asyncRoute(async (req,res)=>{
+    const item=await manager.addWhitelistedImagePage({kind:req.body?.kind,id:req.body?.id,
+        entryIndex:req.body?.entryIndex,side:req.body?.side});
+    res.json(item);
+}));
+app.post('/api/studio/whitelist/:id/family', (req,res)=>{
+    try {res.json(manager.changeImageFamily('whitelist',req.params.id,req.body?.familyId));}
+    catch(error){sendError(res,error,400);}
+});
+app.post('/api/studio/whitelist/:id', (req,res)=>{
+    try {res.json(manager.editWhitelistedImage(req.params.id,{label:req.body?.label}));}
+    catch(error){sendError(res,error,400);}
+});
+app.delete('/api/studio/whitelist/:id', (req,res)=>{
+    try {res.json(manager.deleteWhitelistedImage(req.params.id));}
+    catch(error){sendError(res,error,400);}
+});
 
 function addAttentionIssueFilter(conditions, params, rawIssue) {
     const issue = String(rawIssue || '').trim().slice(0, 80);
@@ -811,8 +951,25 @@ function addAttentionIssueFilter(conditions, params, rawIssue) {
     if (issue === '__jxl__') {
         conditions.push("kind='unsupported_image_format'", "lower(reason) LIKE '%jxl%'");
     } else if (/^[a-z][a-z0-9_]{0,79}$/.test(issue)) {
-        conditions.push('kind = ?');
-        params.push(issue);
+        const imageType = { broken_image_page:'broken', duplicate_image_pages:'duplicate',
+            blank_image_pages:'blank', unverified_image_pages:'unverified' }[issue];
+        if (imageType) {
+
+            if (issue === 'broken_image_page') {
+
+                conditions.push(`(kind=? OR (kind IN ('duplicate_image_pages','blank_image_pages','blacklisted_image_pages','unverified_image_pages')
+                    AND (lower(substr(reason, 1, instr(reason || '.', '.') - 1)) LIKE ?
+                        OR lower(reason) LIKE '%broken/unreadable pages (%')))`);
+                params.push(issue, '% broken%');
+            } else {
+                conditions.push(`(kind=? OR (kind IN ('broken_image_page','duplicate_image_pages','blank_image_pages','unverified_image_pages')
+                    AND lower(substr(reason, 1, instr(reason || '.', '.') - 1)) LIKE ?))`);
+                params.push(issue, `% ${imageType}%`);
+            }
+        } else {
+            conditions.push('kind = ?');
+            params.push(issue);
+        }
     }
 }
 
@@ -892,16 +1049,97 @@ app.post('/api/issues/convert-jxl/cancel', (req,res) => {
     res.json({success:true,status:jxlConversionJob?.status || 'idle'});
 });
 
+let looseAttentionJob = null;
+app.post('/api/issues/loose/process', asyncRoute(async (req, res) => {
+    if (looseAttentionJob?.status === 'running') return res.status(409).json({error:'Loose chapter processing is already running.'});
+    let ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(id => Number.isSafeInteger(id) && id > 0) : [];
+    if (req.body?.allFiltered === true) {
+        const conditions = ["status='pending'", "kind='loose_chapter'"];
+        const params = [];
+        const series = String(req.body?.series || '').slice(0,200);
+        const search = String(req.body?.search ?? '').slice(0,200);
+        if (series === '__unmapped__') conditions.push("(target_series IS NULL OR target_series='')");
+        else if (series) { conditions.push('target_series=?'); params.push(series); }
+        const issue = String(req.body?.issue || '');
+        if (issue && issue !== 'loose_chapter') return res.status(400).json({error:'The selected Attention issue type does not include loose chapters.'});
+        addPatternSearch(conditions, params, search, ['path','kind','reason','target_series']);
+        ids = db.prepare(`SELECT id FROM file_issues WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT 501`).all(...params).map(r=>r.id);
+    }
+    ids = [...new Set(ids)];
+    if (!ids.length) return res.status(400).json({error:'Select at least one loose chapter in Attention.'});
+    if (ids.length > 500) return res.status(413).json({error:'Process at most 500 loose chapters at a time.'});
+    const job = {id:`loose-attention-${Date.now()}`,status:'running',total:ids.length,done:0,
+        processed:0,conflicts:0,review:0,skipped:0,failed:0,firstError:'',lastFile:'',cancelRequested:false};
+    looseAttentionJob = job;
+    setImmediate(async () => {
+        try {
+            for (const id of ids) {
+                if (job.cancelRequested) break;
+                try {
+                    const row = db.prepare("SELECT path,kind FROM file_issues WHERE id=? AND status='pending'").get(id);
+                    if (!row || row.kind !== 'loose_chapter') { job.skipped++; continue; }
+                    job.lastFile = path.basename(row.path);
+                    const result = await manager.processAttentionLooseChapter(id);
+                    if (result.result==='processed') job.processed++;
+                    else if (result.result==='conflict') job.conflicts++;
+                    else if (result.result==='retry') job.skipped++;
+                    else job.review++;
+                } catch(error) {
+                    job.failed++;
+                    if (!job.firstError) job.firstError=`#${id}: ${error.message}`;
+                    manager.log(`[LOOSE ATTENTION] #${id}: ${error.message}`, 'WARN');
+                } finally { job.done++; }
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+            job.status = job.cancelRequested ? 'cancelled' : 'completed';
+        } catch(error) {job.status='failed';job.firstError=error.message;}
+        finally { job.finishedAt=new Date().toISOString(); }
+    });
+    res.status(202).json({success:true,jobId:job.id,total:job.total});
+}));
+app.get('/api/issues/loose/process/status', (req,res) => res.json(looseAttentionJob || {status:'idle'}));
+app.post('/api/issues/loose/process/cancel', (req,res) => {
+    if (looseAttentionJob?.status === 'running') looseAttentionJob.cancelRequested=true;
+    res.json({success:true,status:looseAttentionJob?.status || 'idle'});
+});
 app.get('/api/issues/filters', (req, res) => {
     try {
-        const kinds = db.prepare("SELECT kind, COUNT(*) AS count FROM file_issues WHERE status='pending' GROUP BY kind").all();
-        res.json({ series: manager.getIssueSeriesFilters(), kinds });
+
+        manager.getIssueSeriesFilters();
+        const issue=String(req.query.issue||'').trim().slice(0,80);
+        const series=String(req.query.series||'').trim().slice(0,200);
+        const search=String(req.query.search||'').slice(0,200);
+        const seriesWhere=["status='pending'"];
+        const seriesParams=[];
+        addAttentionIssueFilter(seriesWhere,seriesParams,issue);
+        addPatternSearch(seriesWhere,seriesParams,search,['path','kind','reason','target_series']);
+        const rows=db.prepare(`SELECT COALESCE(target_series,'') AS name, COUNT(*) AS count
+            FROM file_issues WHERE ${seriesWhere.join(' AND ')} GROUP BY name ORDER BY pk_natural_key(name)`).all(...seriesParams);
+        const kindWhere=["status='pending'"];
+        const kindParams=[];
+        if (series==='__unmapped__') kindWhere.push("(target_series IS NULL OR target_series='')");
+        else if (series) {kindWhere.push('target_series=?');kindParams.push(series);}
+        addPatternSearch(kindWhere,kindParams,search,['path','kind','reason','target_series']);
+        const kinds=db.prepare(`SELECT kind,COUNT(*) AS count FROM file_issues
+            WHERE ${kindWhere.join(' AND ')} GROUP BY kind`).all(...kindParams);
+
+        const brokenWhere = [...kindWhere];
+        const brokenParams = [...kindParams];
+        addAttentionIssueFilter(brokenWhere,brokenParams,'broken_image_page');
+        const brokenCount = Number(db.prepare(`SELECT COUNT(*) AS count FROM file_issues
+            WHERE ${brokenWhere.join(' AND ')}`).get(...brokenParams)?.count || 0);
+        const brokenKind = kinds.find(row => row.kind === 'broken_image_page');
+        if (brokenKind) brokenKind.count = brokenCount;
+        else if (brokenCount) kinds.push({kind:'broken_image_page',count:brokenCount});
+        const jxl=db.prepare(`SELECT COUNT(*) AS count FROM file_issues
+            WHERE ${kindWhere.join(' AND ')} AND kind='unsupported_image_format' AND lower(reason) LIKE '%jxl%'`).get(...kindParams)?.count||0;
+        if (jxl) kinds.push({kind:'__jxl__',count:jxl});
+        res.json({series:rows,kinds});
     } catch (error) { sendError(res, error); }
 });
 
 app.get('/api/issues', asyncRoute(async (req, res) => {
     try {
-        await manager.reconcileQueuedChapterItems();
         const { page, limit, offset } = getPagination(req);
         const search = String(req.query.search ?? '').slice(0, 200);
         const series = String(req.query.series || '').trim().slice(0, 200);
@@ -915,12 +1153,17 @@ app.get('/api/issues', asyncRoute(async (req, res) => {
         const total = db.prepare(`SELECT COUNT(*) AS count FROM file_issues WHERE ${where}`).get(...params).count;
         const rows = db.prepare(`SELECT * FROM file_issues WHERE ${where} ORDER BY pk_natural_key(target_series), pk_natural_key(path), updated_at DESC, id DESC LIMIT ? OFFSET ?`)
             .all(...params, limit, offset);
-        res.json({ items: rows.map(row => ({
+        const proposals = rows.map(row => manager.getIssueProposal(row, '', { deferPresence: true }));
+        const presence = await queuedPathPresence(rows.flatMap((row,i) => [row.path,proposals[i].proposedPath]));
+        const checked = value => value ? (presence.get(path.resolve(value)) ?? null) : null;
+        res.json({ items: rows.map((row,i) => ({
             ...row,
-            ...manager.getIssueProposal(row),
+            ...proposals[i],
+            proposedExists: proposals[i].proposedIsCurrent ? false : checked(proposals[i].proposedPath),
             basename: path.basename(row.path),
-            exists: fs.existsSync(row.path)
+            exists: checked(row.path)
         })), total, page, limit, search, series });
+        reconcileQueuedChaptersAfterListResponse();
     } catch (error) { sendError(res, error); }
 }));
 
@@ -950,6 +1193,8 @@ app.post('/api/issues/:id/ignore', (req, res) => {
         const result = db.prepare("UPDATE file_issues SET status='ignored', updated_at=? WHERE id=? AND status='pending'")
             .run(new Date().toISOString(), Number(req.params.id));
         if (!result.changes) return sendError(res, new Error('Pending issue not found.'), 404);
+
+        manager.invalidateQcAfterReviewDismiss(issue?.path);
         activityHistory.record({ category: 'attention', action: 'dismissed_record', origin: 'manual',
             series: issue?.target_series || '', filePath: issue?.path || '',
             summary: `Dismissed Attention record #${req.params.id} (${issue?.kind ? issue.kind.replace(/_/g, ' ') : 'review item'}). The chapter file was not changed.`,
@@ -962,34 +1207,68 @@ app.post('/api/issues/:id/ignore', (req, res) => {
 async function recheckIssueRecord(issueId) {
     const issue = db.prepare("SELECT * FROM file_issues WHERE id=? AND status='pending'").get(Number(issueId));
     if (!issue) throw new Error('Pending issue not found.');
+    if (issue.kind === 'loose_chapter') {
+        const {inspectFolder} = require('./utils/loose-chapter-utils');
+        if (!(await fs.pathExists(issue.path))) {
+            db.prepare("UPDATE file_issues SET status='resolved', updated_at=? WHERE id=?")
+                .run(new Date().toISOString(),issue.id);
+            qcDb.prepare("UPDATE qc_loose_chapters SET status='resolved', updated_at=? WHERE path=?")
+                .run(new Date().toISOString(),path.resolve(issue.path));
+            return {success:true,resolved:true,message:'The loose chapter folder no longer exists.'};
+        }
+        const result = await inspectFolder(issue.path);
+        const chapter = manager.parseSeriesChapter(`${path.basename(issue.path)}.cbz`,issue.target_series);
+        if (result.eligible && chapter) {
+            db.prepare("UPDATE file_issues SET status='resolved', updated_at=? WHERE id=?")
+                .run(new Date().toISOString(),issue.id);
+            qcDb.prepare("UPDATE qc_loose_chapters SET status='pending', signature=?, page_count=?, reason='', updated_at=? WHERE path=?")
+                .run(result.signature,result.count,new Date().toISOString(),path.resolve(issue.path));
+            return {success:true,resolved:true,message:'Loose chapter verified. It is pending the next enabled Automatic QC pass.'};
+        }
+        const reason = result.reason || 'The chapter folder name does not contain a safe chapter identity.';
+        db.prepare("UPDATE file_issues SET reason=?, updated_at=? WHERE id=?")
+            .run(reason,new Date().toISOString(),issue.id);
+        qcDb.prepare("UPDATE qc_loose_chapters SET status='review', reason=?, updated_at=? WHERE path=?")
+            .run(reason,new Date().toISOString(),path.resolve(issue.path));
+        return {success:true,resolved:false,message:reason};
+    }
     if (!(await fs.pathExists(issue.path))) {
         db.prepare("UPDATE file_issues SET status='resolved', updated_at=? WHERE id=?").run(new Date().toISOString(), issue.id);
         return { success: true, resolved: true, message: 'File no longer exists at the recorded path.' };
     }
     try {
         const inspectedArchive = await manager.zip.readZipDirectory(issue.path);
-        if (issue.kind === 'unsupported_image_format') {
-            const pages = unsupportedImagesInDirectory(inspectedArchive);
-            if (pages.length) {
-                const reason = describeUnsupportedImages(pages);
-                db.prepare('UPDATE file_issues SET updated_at=?, reason=? WHERE id=?')
-                    .run(new Date().toISOString(), reason, issue.id);
-                return { success: true, resolved: false, message: reason };
-            }
-            db.prepare("UPDATE file_issues SET status='resolved', updated_at=?, reason=? WHERE id=?")
-                .run(new Date().toISOString(), 'No recognized unsupported image extensions remain in the CBZ.', issue.id);
+        if (['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'unsupported_image_format'].includes(issue.kind)) {
+            const quality = await manager.inspectPageQualityForPath(issue.path, { directory: inspectedArchive });
+            const found = require('./utils/page-quality-utils').issueKinds(quality);
+            if (quality.unsupported?.length) found.unshift('unsupported_image_format');
+            if (found.length) {
+                const priority = ['unsupported_image_format','broken_image_page', 'unverified_image_pages', 'blacklisted_image_pages', 'duplicate_image_pages', 'blank_image_pages'];
+                const kind = priority.find(k => found.includes(k));
+                db.prepare('UPDATE file_issues SET kind=?, reason=?, updated_at=? WHERE id=?')
+                    .run(kind, quality.summary, new Date().toISOString(), issue.id);
 
-            const cached = qcDb.prepare('SELECT issues FROM qc_cache WHERE path=?').get(path.resolve(issue.path));
-            if (cached) {
-                let previous = [];
-                try { previous = JSON.parse(cached.issues || '[]'); } catch (_) {}
-                const remaining = previous.filter(kind => kind !== 'unsupported_image_format');
-                qcDb.prepare('UPDATE qc_cache SET issues=?, has_issues=?, reason=?, parser_version=0 WHERE path=?')
-                    .run(JSON.stringify(remaining), remaining.length ? 1 : 0,
-                        remaining.length ? 'Other QC findings remain; run QC to refresh their descriptions.' : '', path.resolve(issue.path));
+                qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(path.resolve(issue.path));
+                const eligibleForNextQc = manager.queueRecheckedBlacklistAttention(issue.id,issue.path,quality);
+                activityHistory.record({category:'image',action:'image_findings_rechecked',origin:'manual',
+                    filePath:issue.path,series:issue.target_series || '',
+                    summary:`Attention page recheck: ${quality.broken.length} broken, ${quality.unverified.length} unverified, ${quality.blacklisted.length} blacklisted, ${quality.duplicates.length} duplicates, ${quality.blanks.length} blank, ${quality.unsupported.length} unsupported. No CBZ changed.`,
+                    details:{attentionId:issue.id,beforeKind:issue.kind,afterKind:kind,
+                        broken:quality.broken.length,unverified:quality.unverified.length,
+                        blacklisted:quality.blacklisted.length,duplicates:quality.duplicates.length,blanks:quality.blanks.length,unsupported:quality.unsupported.length}});
+                return { success: true, resolved: false, message: quality.summary +
+                    (eligibleForNextQc ? ' Blacklist matches eligible under your selected automatic handling can be processed in the next enabled Automatic QC pass.' : '') };
             }
-            manager.log(`Unsupported image format warning cleared on recheck for ${path.basename(issue.path)}.`);
-            return { success: true, resolved: true, message: 'Unsupported image formats are no longer detected. The archive was not modified by PanelKeeper.' };
+            db.prepare("UPDATE file_issues SET status='resolved', updated_at=? WHERE id=?")
+                .run(new Date().toISOString(), issue.id);
+            qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(path.resolve(issue.path));
+            manager.queueRecheckedBlacklistAttention(issue.id,issue.path,null);
+            manager.log(`Image page findings cleared after rechecking ${path.basename(issue.path)}.`);
+            activityHistory.record({category:'image',action:'image_findings_rechecked',origin:'manual',
+                filePath:issue.path,series:issue.target_series || '',
+                summary:`Attention page recheck: no remaining image findings in ${path.basename(issue.path)}. No CBZ changed.`,
+                details:{attentionId:issue.id,beforeKind:issue.kind,cleared:true}});
+            return { success: true, resolved: true, message: 'No broken, duplicated, blank, blacklisted, or unreadable chapter pages were found.' };
         }
         if (issue.kind === 'xml_cleanup_failed') {
             try {
@@ -1039,13 +1318,86 @@ async function recheckIssueRecord(issueId) {
     }
 }
 
+app.post('/api/issues/:id/clean-pages', asyncRoute(async (req, res) => {
+    res.json(await manager.cleanAttentionImagePages(req.params.id, { confirmed: req.body?.confirm === true,
+        selectedEntries: Array.isArray(req.body?.entryIndices) ? req.body.entryIndices : null,
+        cleanupChoices: req.body?.cleanupChoices,
+        verifiedPages: req.body?.verifiedPages === true }));
+}));
+app.post('/api/issues/:id/page-decision', asyncRoute(async (req, res) => {
+    res.json(await manager.decideAttentionImagePage(req.params.id, req.body || {}));
+}));
+
 app.post('/api/issues/:id/recheck', asyncRoute(async (req, res) => {
     res.json(await recheckIssueRecord(req.params.id));
 }));
 
+let attentionCleanupJob = null;
+function startAttentionCleanupJob(ids, cleanupChoices, action = 'clean-pages', verifiedPages = false) {
+    const job = {
+        id:`attention-batch-${Date.now()}`,action,status:'running',total:ids.length,done:0,
+        completed:0,skipped:0,failed:0,pagesRemoved:0,
+        skippedReasons:{},skippedSamples:[],reviewQueue:[],failedSamples:[],lastFile:'',cancelRequested:false,
+        startedAt:new Date().toISOString(),finishedAt:null
+    };
+    attentionCleanupJob=job;
+    manager.log(`[ATTENTION BATCH START] ${ids.length} selected item(s); action: ${action}${action === 'clean-pages' ? `; types: ${cleanupChoices.join(', ')}; manual visual verification: ${verifiedPages}` : ''}.`);
+    setImmediate(async()=>{
+        try {
+            for(const id of ids) {
+                if(job.cancelRequested) break;
+                try {
+                    const item=db.prepare("SELECT path FROM file_issues WHERE id=? AND status='pending'").get(id);
+                    if(!item){job.skipped++;if(job.skippedSamples.length<8)job.skippedSamples.push({id,reason:'No longer pending'});continue;}
+                    job.lastFile=path.basename(item.path||'');
+                    const result=action === 'recheck' ? await recheckIssueRecord(id)
+                        : await manager.cleanAttentionImagePages(id,{confirmed:true,cleanupChoices,verifiedPages});
+                    if(result.skipped){
+                        job.skipped++;
+                        const reason=String(result.skipReason || 'other');
+                        job.skippedReasons[reason]=(job.skippedReasons[reason]||0)+1;
+                        if(job.skippedSamples.length<8)job.skippedSamples.push({id,reason:result.message,category:reason});
+
+                        if(['blank_needs_review','duplicate_needs_review'].includes(reason)) {
+                            job.reviewQueue.push({id,category:reason});
+                        }
+                    }else{
+                        job.completed++;
+                        if(action === 'clean-pages') job.pagesRemoved+=Number(result.removed)||0;
+                    }
+                }catch(error){
+                    job.failed++;
+                    if(job.failedSamples.length<8)job.failedSamples.push({id,error:String(error.message||error).slice(0,400)});
+                    manager.log(`[ATTENTION CLEANUP] #${id}: ${error.message}`, 'WARN');
+                }finally{
+                    job.done++;
+                }
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+            job.status=job.cancelRequested?'cancelled':'completed';
+        }catch(error){
+            job.status='failed';
+            job.failedSamples.push({id:0,error:String(error.message||error).slice(0,400)});
+        }finally{
+            job.finishedAt=new Date().toISOString();
+            manager.log(`[ATTENTION BATCH] ${job.status}: ${job.completed} ${action === 'recheck' ? 'record(s) rechecked' : 'CBZ(s) modified'}, ${job.pagesRemoved} page(s) removed, ${job.skipped} skipped, ${job.failed} failed.`);
+        }
+    });
+    return job;
+}
+app.get('/api/issues/clean-pages/status', (req,res)=>res.json(attentionCleanupJob?{...attentionCleanupJob}: {status:'idle'}));
+app.post('/api/issues/clean-pages/cancel',(req,res)=>{
+    if(attentionCleanupJob?.status==='running')attentionCleanupJob.cancelRequested=true;
+    res.json({success:true,status:attentionCleanupJob?.status||'idle'});
+});
+app.post('/api/issues/clean-pages/dismiss',(req,res)=>{
+    if(attentionCleanupJob?.status!=='running')attentionCleanupJob=null;
+    res.json({success:true});
+});
+
 app.post('/api/issues/bulk', asyncRoute(async (req, res) => {
     const action = String(req.body?.action || '');
-    if (!['recheck', 'dismiss', 'delete'].includes(action)) throw new Error('Choose Recheck, Dismiss, or Delete Files.');
+    if (!['recheck', 'dismiss', 'delete', 'clean-pages'].includes(action)) throw new Error('Choose Recheck, Dismiss, Move to Recovery, or Remove Verified Pages.');
     let ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isSafeInteger) : [];
     if (req.body?.allFiltered === true) {
         const search = String(req.body?.search ?? '').slice(0, 200);
@@ -1062,6 +1414,14 @@ app.post('/api/issues/bulk', asyncRoute(async (req, res) => {
     ids = [...new Set(ids)];
     if (ids.length > 5000) return sendError(res, new Error('Bulk Attention actions are limited to 5,000 selected records at a time. Use Apply to all filtered results or narrow the filter and repeat.'), 413);
     if (!ids.length) throw new Error('No pending Attention records were selected.');
+    if (action === 'clean-pages' && ids.length > 100) throw new Error('Select at most 100 chapters per cleanup batch. Narrow the filter and repeat.');
+    if (action === 'clean-pages' && req.body?.confirm !== true) throw new Error('Bulk page removal requires explicit confirmation.');
+    if (action === 'clean-pages' || action === 'recheck') {
+        const choices = action === 'clean-pages' ? require('./utils/image-page-removal-utils').validateManualCleanupChoices(req.body?.cleanupChoices) : [];
+        if (attentionCleanupJob?.status === 'running') return res.status(409).json({error:'An Attention cleanup or recheck batch is already running. Check its progress before starting another batch.'});
+        const job = startAttentionCleanupJob(ids, [...choices], action, action === 'clean-pages' && req.body?.verifiedPages === true);
+        return res.status(202).json({success:true, jobId:job.id,total:job.total,status:job.status});
+    }
     const completed = [];
     const failed = [];
     let processedCount = 0;
@@ -1069,13 +1429,17 @@ app.post('/api/issues/bulk', asyncRoute(async (req, res) => {
         try {
             const issue = db.prepare("SELECT id FROM file_issues WHERE id=? AND status='pending'").get(id);
             if (!issue) throw new Error('Record is no longer pending.');
-            if (action === 'recheck') {
+            if (action === 'clean-pages') {
+                const result = await manager.cleanAttentionImagePages(id, {confirmed:true, cleanupChoices:req.body.cleanupChoices});
+                completed.push({id,...result});
+            } else if (action === 'recheck') {
                 const result = await recheckIssueRecord(id);
                 completed.push({ id, ...result });
             } else if (action === 'dismiss') {
                 const issueDetail = db.prepare("SELECT path, target_series, kind FROM file_issues WHERE id=? AND status='pending'").get(id);
                 const update = db.prepare("UPDATE file_issues SET status='ignored', updated_at=? WHERE id=? AND status='pending'").run(new Date().toISOString(), id);
                 if (!update.changes) throw new Error('Record is no longer pending.');
+                manager.invalidateQcAfterReviewDismiss(issueDetail?.path);
                 activityHistory.record({ category: 'attention', action: 'dismissed_record', origin: 'manual',
                     series: issueDetail?.target_series || '', filePath: issueDetail?.path || '',
                     summary: `Dismissed Attention record #${id} (${issueDetail?.kind ? issueDetail.kind.replace(/_/g, ' ') : 'review item'}). The chapter file was not changed.`,
@@ -1092,10 +1456,46 @@ app.post('/api/issues/bulk', asyncRoute(async (req, res) => {
     }
     res.json({ success: failed.length === 0, action, completed: completed.length, failed, results: completed });
 }));
+
+const recoveryIssueKeySql = `CASE
+    WHEN recovery_kind='all-broken-pages' THEN 'kind:all-broken-pages'
+    WHEN recovery_kind='broken-pages-no-review' THEN 'kind:broken-pages-no-review'
+    WHEN recovery_kind='broken-pages-any' THEN 'kind:broken-pages-any'
+    WHEN recovery_kind='all-blacklisted-pages' THEN 'kind:all-blacklisted-pages'
+    WHEN recovery_kind='all-selected-image-pages' THEN 'kind:all-selected-image-pages'
+    WHEN recovery_kind='loose-source' THEN 'kind:loose-source'
+    WHEN recovery_kind='pre-edit' THEN 'kind:pre-edit'
+    WHEN recovery_kind='edited-version' THEN 'kind:edited-version'
+    WHEN recovery_action='attention_file_removed' AND origin_issue_kind IS NOT NULL AND origin_issue_kind<>''
+        THEN 'issue:'||origin_issue_kind
+    WHEN recovery_action IS NOT NULL AND recovery_action<>'' AND recovery_action NOT IN ('moved_to_recovery','snapshot')
+        THEN 'action:'||recovery_action
+    WHEN origin_issue_kind IS NOT NULL AND origin_issue_kind<>'' THEN 'issue:'||origin_issue_kind
+    ELSE 'kind:'||COALESCE(NULLIF(recovery_kind,''),'archived') END`;
+function applyRecoveryIssueFilter(conditions,params,raw) {
+    const issue=String(raw||'').trim().slice(0,100);
+    if (/^(issue:[a-z][a-z0-9_]{0,79}|kind:[a-z][a-z0-9_-]{0,79}|action:[a-z][a-z0-9_]{0,79})$/.test(issue)) {
+        conditions.push(`${recoveryIssueKeySql} = ?`);params.push(issue);
+    }
+}
+
 app.get('/api/recovery/filters', (req, res) => {
     try {
-        const series = db.prepare("SELECT series AS name, COUNT(*) AS count FROM recovery_items WHERE status='available' GROUP BY series ORDER BY pk_natural_key(series)").all();
-        res.json({ series });
+        const search=String(req.query.search||'').slice(0,200);
+        const selectedSeries=String(req.query.series||'').trim().slice(0,200);
+        const seriesConditions=["status='available'"];
+        const seriesParams=[];
+        applyRecoveryIssueFilter(seriesConditions,seriesParams,req.query.issue);
+        addPatternSearch(seriesConditions,seriesParams,search,['series','original_path','backup_path']);
+        const series=db.prepare(`SELECT series AS name,COUNT(*) AS count FROM recovery_items
+            WHERE ${seriesConditions.join(' AND ')} GROUP BY series ORDER BY pk_natural_key(series)`).all(...seriesParams);
+        const issueConditions=["status='available'"];
+        const issueParams=[];
+        if(selectedSeries) {issueConditions.push('series=?');issueParams.push(selectedSeries);}
+        addPatternSearch(issueConditions,issueParams,search,['series','original_path','backup_path']);
+        const kinds=db.prepare(`SELECT ${recoveryIssueKeySql} AS kind,COUNT(*) AS count
+            FROM recovery_items WHERE ${issueConditions.join(' AND ')} GROUP BY kind ORDER BY kind`).all(...issueParams);
+        res.json({series,kinds});
     } catch (error) { sendError(res, error); }
 });
 
@@ -1107,6 +1507,7 @@ app.get('/api/recovery', (req, res) => {
         const conditions = ["status='available'"];
         const params = [];
         if (series) { conditions.push('series = ?'); params.push(series); }
+        applyRecoveryIssueFilter(conditions,params,req.query.issue);
         addPatternSearch(conditions, params, search, ['series', 'original_path', 'backup_path']);
         const where = conditions.join(' AND ');
         const total = db.prepare(`SELECT COUNT(*) AS count FROM recovery_items WHERE ${where}`).get(...params).count;
@@ -1119,22 +1520,43 @@ app.get('/api/recovery/:id/pages', asyncRoute(async (req, res) => res.json(await
 app.get('/api/recovery/:id/pages/:index', asyncRoute(async (req, res) => streamArchiveEntry(res, await manager.getRecoveryArchivePage(req.params.id, req.params.index))));
 app.delete('/api/recovery/:id/pages/:entryIndex', (req, res) => sendError(res, new Error('Recovery archives are read-only. Restore the CBZ before editing.'), 403));
 app.post('/api/recovery/:id/pages/reorder', (req, res) => sendError(res, new Error('Recovery archives are read-only. Restore the CBZ before editing.'), 403));
-app.post('/api/recovery/:id/restore', asyncRoute(async (req, res) => res.json(await manager.restoreRecoveryItem(req.params.id))));
+app.post('/api/recovery/:id/restore', asyncRoute(async (req, res) => res.json(await manager.restoreRecoveryItem(req.params.id, {confirmEditedReplace:req.body?.confirmEditedReplace === true,acknowledgeDamagedRestore:req.body?.acknowledgeDamagedRestore === true}))));
 app.delete('/api/recovery/:id', asyncRoute(async (req, res) => res.json(await manager.deleteRecoveryItem(req.params.id))));
-app.post('/api/recovery/bulk', asyncRoute(async (req, res) => {
-    const action = String(req.body?.action || '');
-    let ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
-    if (req.body?.allFiltered === true) {
-        const search = String(req.body?.search ?? '').slice(0, 200);
-        const series = String(req.body?.series || '').trim().slice(0, 200);
-        const conditions = ["status='available'"];
-        const params = [];
-        if (series) { conditions.push('series = ?'); params.push(series); }
-        addPatternSearch(conditions, params, search, ['series', 'original_path', 'backup_path']);
-        ids = db.prepare(`SELECT id FROM recovery_items WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT 5001`).all(...params).map(row => row.id);
-        if (ids.length > 5000) return sendError(res, new Error('Bulk Recovery actions are limited to 5,000 items at a time. Narrow the filters and run another batch.'), 413);
+
+function selectedRecoveryBulkIds(body={}) {
+    let ids=Array.isArray(body.ids)?body.ids:[];
+    if(body.allFiltered===true) {
+        const search=String(body.search??'').slice(0,200);
+        const series=String(body.series||'').trim().slice(0,200);
+        const conditions=["status='available'"];
+        const params=[];
+        if(series){conditions.push('series=?');params.push(series);}
+        applyRecoveryIssueFilter(conditions,params,body.issue);
+        addPatternSearch(conditions,params,search,['series','original_path','backup_path']);
+        ids=db.prepare(`SELECT id FROM recovery_items WHERE ${conditions.join(' AND ')} ORDER BY id LIMIT 5001`)
+            .all(...params).map(row=>row.id);
     }
-    res.json(await manager.bulkRecoveryAction(ids, action));
+    if(ids.length>5000)throw Object.assign(new Error('Bulk Recovery actions are limited to 5,000 items. Narrow the filters.'),{status:413});
+    return [...new Set(ids.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))];
+}
+app.post('/api/recovery/bulk/preview',(req,res)=>{
+    try {
+        const ids=selectedRecoveryBulkIds(req.body);
+        if(!ids.length) return sendError(res,new Error('No Recovery items match the selected filters.'),400);
+        let damaged=0;
+
+        for(let offset=0;offset<ids.length;offset+=400){
+            const chunk=ids.slice(offset,offset+400);
+            const rows=db.prepare(`SELECT * FROM recovery_items WHERE status='available' AND id IN (${chunk.map(()=>'?').join(',')})`).all(...chunk);
+            damaged+=rows.filter(row=>manager.recoveryNeedsDamageAcknowledgment(row)).length;
+        }
+        res.json({ids,damaged,total:ids.length});
+    } catch(error){sendError(res,error,error.status||400);}
+});
+app.post('/api/recovery/bulk',asyncRoute(async(req,res)=>{
+    const action=String(req.body?.action||'');
+    const ids=selectedRecoveryBulkIds(req.body);
+    res.json(await manager.bulkRecoveryAction(ids,action,{acknowledgeDamagedRestore:req.body?.acknowledgeDamagedRestore===true}));
 }));
 
 app.get('/api/qc/filters', (req, res) => {
@@ -1158,10 +1580,47 @@ app.get('/api/qc/scan', (req, res) => {
     } catch (error) { sendError(res, error); }
 });
 
+app.post('/api/qc/scan/:jobId/cancel', (req, res) => {
+    try { res.json(manager.cancelQcScan(req.params.jobId)); }
+    catch (error) { sendError(res, error, 409); }
+});
+
 app.get('/api/qc/scan/:jobId', (req, res) => {
     const job = manager.getQcScanStatus(req.params.jobId);
     if (!job) return sendError(res, new Error('QC job not found. Start a new scan.'), 404);
     res.json(job);
+});
+
+app.get('/api/qc/loose', (req, res) => {
+    try { res.json(manager.listLooseChapterFindings({limit:req.query.limit})); }
+    catch (error) { sendError(res,error); }
+});
+app.post('/api/qc/loose/ignore', (req, res) => {
+    try { res.json(manager.dismissLooseChapterFinding(req.body?.path)); }
+    catch (error) { sendError(res,error,400); }
+});
+app.post('/api/qc/loose/process', asyncRoute(async (req, res) => {
+    res.json(await manager.processQcLooseChapter(req.body?.path));
+}));
+
+app.get('/api/qc/archive/page-findings', asyncRoute(async (req, res) => {
+    res.json(await manager.getQcArchivePageFindings(req.query.path));
+}));
+app.post('/api/qc/archive/recheck', asyncRoute(async (req, res) => {
+    res.json(await manager.recheckQcImageFindings(req.body?.path, req.body?.size, req.body?.mtime));
+}));
+
+app.post('/api/qc/archive/recheck/bulk', (req, res) => {
+    try { res.status(202).json(manager.startQcBulkPageRecheck(req.body?.items)); }
+    catch (error) { sendError(res,error,409); }
+});
+app.get('/api/qc/archive/recheck/bulk/status', (req, res) => {
+    res.json(manager.qcBulkPageRecheckStatus());
+});
+
+app.get('/api/qc/facets', (req,res)=>{
+    try {res.json(manager.getQcFacets({series:req.query.series,issue:req.query.issue}));}
+    catch(error){sendError(res,error);}
 });
 
 app.get('/api/qc/results', (req, res) => {
@@ -1183,6 +1642,24 @@ app.post('/api/qc/fix', asyncRoute(async (req, res) => {
     const result = await manager.fixLibraryIssues(req.body?.files);
     res.json({ success: true, ...result });
 }));
+
+app.get('/api/wanted', asyncRoute(async (req,res)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    res.json(await wantedFeed.getPage({page:req.query.page,limit:req.query.limit,
+        search:req.query.search,filter:req.query.filter,sort:req.query.sort,fresh:req.query.fresh}));
+}));
+app.put('/api/wanted/track', (req,res)=>{
+    try {res.json(wantedFeed.save(req.body||{}));}
+    catch(error){sendError(res,error,400);}
+});
+app.post('/api/wanted/track', (req,res)=>{
+    try {res.json(wantedFeed.addManual(req.body||{}));}
+    catch(error){sendError(res,error,400);}
+});
+app.delete('/api/wanted/track', (req,res)=>{
+    try {res.json(wantedFeed.removeManual(req.body||{}));}
+    catch(error){sendError(res,error,400);}
+});
 
 app.get('/api/library/series', asyncRoute(async (req, res) => res.json(await manager.listLibrarySeries())));
 app.post('/api/library/scan', (req, res) => {
@@ -1452,6 +1929,12 @@ app.post('/api/run', asyncRoute(async (req, res) => {
 }));
 
 app.use((error, req, res, next) => {
+    if (error.code === 'QC_SCAN_ACTIVE') {
+
+        manager.log(`[QC RECHECK] Skipped while Full QC is running (${req.path}).`, 'WARN');
+        if (res.headersSent) return next(error);
+        return sendError(res, error, 409);
+    }
     manager.log(`API error (${req.method} ${req.path}): ${error.stack || error.message}`, 'ERROR');
     if (res.headersSent) return next(error);
     sendError(res, error, error.status || error.statusCode || 500);
