@@ -8,6 +8,8 @@ const DEFAULT_NOTIFICATION_PREFERENCES = Object.freeze({
     notifyConflicts: true,
     notifyQC: true,
     notifyCompletedChapterMissing: true,
+    notifyBrokenPagesRecovered: true,
+    notifyLooseChaptersProcessed: true,
     notifyIncludeDuration: true,
     notifyIncludeFolderSummary: true,
     notifyIncludeFailureDetails: true,
@@ -23,7 +25,9 @@ const EVENT_PREFERENCE_KEYS = Object.freeze({
     attention: 'notifyAttention',
     conflicts: 'notifyConflicts',
     qc: 'notifyQC',
-    completed_chapter_missing: 'notifyCompletedChapterMissing'
+    completed_chapter_missing: 'notifyCompletedChapterMissing',
+    broken_pages_recovered: 'notifyBrokenPagesRecovered',
+    loose_chapters_processed: 'notifyLooseChaptersProcessed'
 });
 
 function toBoolean(value, fallback = true) {
