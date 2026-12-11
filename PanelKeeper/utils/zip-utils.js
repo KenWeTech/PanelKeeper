@@ -193,6 +193,39 @@ async function createEntryReadStream(filePath, entry) {
     return input.pipe(inflater);
 }
 
+async function openEntryReader(filePath) {
+    const handle = await fsp.open(filePath, 'r');
+    let closed = false;
+    return {
+        async createEntryReadStream(entry) {
+            if (closed) throw zipError('The ZIP entry reader has already closed.');
+            if (entry.encrypted) throw zipError('This image is encrypted and cannot be previewed.');
+            if (entry.method !== 0 && entry.method !== 8) {
+                throw zipError(`Compression method ${entry.method} is not supported for browser previews.`);
+            }
+            const header = await readExactly(handle, Buffer.alloc(30), entry.localOffset);
+            if (header.readUInt32LE(0) !== LOCAL_SIGNATURE) throw zipError(`Invalid local ZIP header for ${entry.name}.`);
+            const offset = entry.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
+            if (entry.compressedSize === 0) {
+                const { PassThrough } = require('stream');
+                const empty = new PassThrough();
+                empty.end();
+                return empty;
+            }
+            const input = fs.createReadStream(filePath, { fd: handle.fd, start: offset, end: offset + entry.compressedSize - 1, autoClose: false });
+            if (entry.method === 0) return input;
+            const inflater = zlib.createInflateRaw();
+            input.on('error', error => inflater.destroy(error));
+            return input.pipe(inflater);
+        },
+        async close() {
+            if (closed) return;
+            closed = true;
+            await handle.close();
+        }
+    };
+}
+
 async function copyRange(sourcePath, destinationPath, start, endExclusive) {
     if (endExclusive <= start) return;
     await pipeline(
@@ -475,6 +508,21 @@ async function hashEntry(filePath, entry) {
 }
 
 async function compareImageCoverage(sourcePath, sourceDirectory, libraryPath, libraryDirectory, options = {}) {
+
+    const quality = require('./page-quality-utils');
+    let sourceQuality = options.sourceQuality;
+    const sourceStat = await fsp.stat(sourcePath);
+    if (!sourceQuality || sourceQuality.size !== sourceStat.size || sourceQuality.mtimeMs !== sourceStat.mtimeMs) {
+        sourceQuality = await quality.inspectArchive(sourcePath, { directory: sourceDirectory });
+    }
+    const libraryQuality = await quality.inspectArchive(libraryPath, { directory: libraryDirectory });
+    const problem = q => q.broken.length || q.unverified.length || q.unsupported.length || q.duplicates.length || q.blanks.length;
+    if (problem(sourceQuality) || problem(libraryQuality)) {
+        const src = sourceQuality.summary || (sourceQuality.unsupported.length ? 'Contains unsupported image pages.' : 'No verified image-quality issues.');
+        const lib = libraryQuality.summary || (libraryQuality.unsupported.length ? 'Contains unsupported image pages.' : 'No verified image-quality issues.');
+        return { relation: 'ambiguous', reason: `Automatic comparison stopped for page-quality review. Incoming: ${src} Library: ${lib}`, qualityReview: true,
+            sourcePageCount: sourceQuality.total, libraryPageCount: libraryQuality.total };
+    }
     const sourcePages = imageEntries(sourceDirectory);
     const libraryPages = imageEntries(libraryDirectory);
     const maxPages = Math.max(1, Number(options.maxPages) || 600);
@@ -711,11 +759,12 @@ async function rewriteZipEntries(filePath, removeEntries, appendEntry = null) {
     }
 }
 
-async function setManagedFirstImageInPlace(archivePath, imagePath) {
+async function setManagedFirstImageInPlace(archivePath, imagePath, options = {}) {
     const directory = await readZipDirectory(archivePath);
     const managedEntries = directory.entries.filter(entry => isManagedFirstImage(entry.name));
     if (!imagePath) {
         if (!managedEntries.length) return { changed: false, removed: 0 };
+        if (options.beforeRewrite) await options.beforeRewrite();
         await rewriteZipEntries(archivePath, managedEntries, null);
         return { changed: true, removed: managedEntries.length, action: 'removed' };
     }
@@ -732,11 +781,12 @@ async function setManagedFirstImageInPlace(archivePath, imagePath) {
         if (existing === hash) return { changed: false, removed: 0, hash, action: 'unchanged' };
     }
     const appended = createStoredZipEntry(entryName, data);
+    if (options.beforeRewrite) await options.beforeRewrite();
     await rewriteZipEntries(archivePath, managedEntries, appended);
     return { changed: true, removed: managedEntries.length, hash, action: 'added' };
 }
 
-async function setManagedFirstImageBufferInPlace(archivePath, data, extension = '.jpg') {
+async function setManagedFirstImageBufferInPlace(archivePath, data, extension = '.jpg', options = {}) {
     const directory = await readZipDirectory(archivePath);
     const managedEntries = directory.entries.filter(entry => isManagedFirstImage(entry.name));
     if (!Buffer.isBuffer(data) || !data.length) throw zipError('Generated cover image is empty.');
@@ -750,12 +800,13 @@ async function setManagedFirstImageBufferInPlace(archivePath, data, extension = 
         if (existing === hash) return { changed: false, removed: 0, hash, action: 'unchanged' };
     }
     const appended = createStoredZipEntry(entryName, data);
+    if (options.beforeRewrite) await options.beforeRewrite();
     await rewriteZipEntries(archivePath, managedEntries, appended);
     return { changed: true, removed: managedEntries.length, hash, action: 'added' };
 }
 
-async function removeManagedFirstImageInPlace(archivePath) {
-    return setManagedFirstImageInPlace(archivePath, null);
+async function removeManagedFirstImageInPlace(archivePath, options = {}) {
+    return setManagedFirstImageInPlace(archivePath, null, options);
 }
 
 async function deleteEntryInPlace(filePath, entryIndex) {
@@ -764,6 +815,21 @@ async function deleteEntryInPlace(filePath, entryIndex) {
     if (!target) throw zipError('The selected archive entry no longer exists. Refresh the page list and try again.');
     await rewriteZipEntries(filePath, [target], null);
     return { removed: 1, name: target.name };
+}
+
+async function deleteImageEntriesInPlace(filePath, indices, { allowEmpty = false } = {}) {
+    const directory = await readZipDirectory(filePath);
+    const selected = new Set(indices.map(Number));
+    const removable = imageEntries(directory, { includeManaged: false, includeUnsupported: true })
+        .filter(entry => selected.has(entry.index));
+    if (removable.length !== selected.size) throw zipError('Page selection changed; no pages were removed.');
+    const leavesNoChapterImages = imageEntries(directory, { includeManaged: false, includeUnsupported: true }).length <= removable.length;
+    if (leavesNoChapterImages && !allowEmpty) {
+        throw zipError('Removing these pages would leave the CBZ without a chapter image.');
+    }
+    if (!removable.length) return { removed: 0, names: [] };
+    await rewriteZipEntries(filePath, removable);
+    return { removed: removable.length, names: removable.map(entry => entry.name), noChapterImagesRemain: leavesNoChapterImages };
 }
 
 async function reorderImageEntriesInPlace(filePath, orderedEntryIndices) {
@@ -1063,9 +1129,11 @@ module.exports = {
     previewImageEntries,
     displayImageName,
     deleteEntryInPlace,
+    deleteImageEntriesInPlace,
     reorderImageEntriesInPlace,
     compareImageCoverage,
     createEntryReadStream,
+    openEntryReader,
     getEntryDataOffset,
     removeComicInfoInPlace,
     setManagedFirstImageInPlace,
