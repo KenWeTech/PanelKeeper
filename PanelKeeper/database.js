@@ -56,6 +56,9 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_history_series ON activity_history(series COLLATE NOCASE, id DESC);
     CREATE INDEX IF NOT EXISTS idx_history_recovery ON activity_history(recovery_id);
 
+    CREATE INDEX IF NOT EXISTS idx_history_broken_file ON activity_history(file_path, id DESC)
+        WHERE category='image' AND action='broken_pages_detected';
+
     CREATE TABLE IF NOT EXISTS job_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT NOT NULL,
@@ -110,13 +113,31 @@ db.exec(`
         series TEXT NOT NULL,
         created_at TEXT NOT NULL,
         size INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'available'
+        status TEXT NOT NULL DEFAULT 'available',
+        recovery_kind TEXT NOT NULL DEFAULT 'archived',
+        recovery_action TEXT NOT NULL DEFAULT '',
+        recovery_reason TEXT NOT NULL DEFAULT '',
+        origin_issue_kind TEXT NOT NULL DEFAULT '',
+        origin_issue_reason TEXT NOT NULL DEFAULT ''
     );
 
     CREATE INDEX IF NOT EXISTS idx_job_log_timestamp ON job_log(id DESC);
     CREATE INDEX IF NOT EXISTS idx_conflicts_status ON pending_conflicts(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_file_issues_status ON file_issues(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_recovery_status ON recovery_items(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS missing_chapter_tracker (
+        series TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        manual INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'need',
+        note TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (series, item_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_missing_tracker_series
+        ON missing_chapter_tracker(lower(series));
 
     CREATE TABLE IF NOT EXISTS library_series_state (
         series TEXT PRIMARY KEY,
@@ -383,11 +404,64 @@ if (!db.prepare("PRAGMA table_info(kavita_auto_cover_bulk_jobs)").all().some(col
     db.exec("ALTER TABLE kavita_auto_cover_bulk_jobs ADD COLUMN design_json TEXT NOT NULL DEFAULT '{}'");
 }
 
+if (!db.prepare('PRAGMA table_info(recovery_items)').all().some(column => column.name === 'recovery_kind')) {
+    db.exec("ALTER TABLE recovery_items ADD COLUMN recovery_kind TEXT NOT NULL DEFAULT 'archived'");
+
+    db.prepare("UPDATE recovery_items SET recovery_kind='pre-edit' WHERE recovery_kind='archived' AND (backup_path LIKE '%-before-page-edit-%' OR backup_path LIKE '%-before-image-cleanup-%' OR backup_path LIKE '%-before-jxl-conversion-%')").run();
+}
+
+const recoveryCols = new Set(db.prepare('PRAGMA table_info(recovery_items)').all().map(col => col.name));
+const recoveryProvenanceMigration = !recoveryCols.has('recovery_action') ||
+    !recoveryCols.has('recovery_reason') || !recoveryCols.has('origin_issue_kind') ||
+    !recoveryCols.has('origin_issue_reason');
+for (const column of ['recovery_action','recovery_reason','origin_issue_kind','origin_issue_reason']) {
+    if (!recoveryCols.has(column)) db.exec(`ALTER TABLE recovery_items ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+}
+if (recoveryProvenanceMigration) {
+    const backfill = db.transaction(() => {
+        const select = db.prepare(`SELECT r.id,r.original_path,r.recovery_kind,
+            h.action,h.summary,h.details_json FROM recovery_items r
+            LEFT JOIN activity_history h ON h.id=(
+                SELECT a.id FROM activity_history a WHERE a.recovery_id=r.id AND
+                a.action IN ('snapshot','attention_file_removed','all_broken_pages_archived','damaged_chapter_no_review_archived',
+                    'moved_to_recovery','library_copy_archived_for_upgrade','identical_download_archived',
+                    'incomplete_download_archived','library_chapter_removed','conflict_losing_copy_archived',
+                    'qc_duplicate_archived','displaced_for_restore','edited_version_archived_for_restore',
+                    'loose_chapter_source_archived','loose_chapter_cbz_archived')
+                ORDER BY a.id ASC LIMIT 1)
+            WHERE r.recovery_action=''`);
+        const save = db.prepare(`UPDATE recovery_items SET recovery_action=?,recovery_reason=?,
+            origin_issue_kind=?,origin_issue_reason=? WHERE id=?`);
+        const issue = db.prepare(`SELECT kind FROM file_issues WHERE path=? AND status='transferred'
+            AND reason LIKE ? LIMIT 1`);
+        const known = new Set(['broken_image_page','unverified_image_pages','bad_archive',
+            'unsupported_archive','unsupported_image_format','duplicate_image_pages',
+            'blank_image_pages','blacklisted_image_pages','bad_name','unparsed_chapter',
+            'special_needs_kavita_path','comicinfo_policy_failed']);
+        for (const row of select.all()) {
+            let details={};
+            try { details=JSON.parse(row.details_json||'{}'); } catch (_) {}
+            const action=String(row.action||'').slice(0,80);
+            let kind=action==='attention_file_removed' ? String(details.attentionIssue||'') : '';
+            if (!kind && action==='attention_file_removed') {
+                kind=String(issue.get(row.original_path,`%Recovery #${row.id}%`)?.kind||'');
+            }
+            if (['all-broken-pages','broken-pages-no-review'].includes(row.recovery_kind) && !kind) kind='broken_image_page';
+            if (kind && !known.has(kind)) kind=kind.replace(/[^a-z0-9_]/g,'').slice(0,80);
+            const reason=String(details.attentionReason||'').slice(0,500);
+
+            const recorded=String(row.summary||'').slice(0,600);
+            save.run(action,recorded,kind,reason,row.id);
+        }
+    });
+    backfill();
+}
+
 const defaultSettings = {
     sourceRoot: process.env.MANGA_SOURCE_ROOT || '',
     destination: process.env.MANGA_DESTINATION || '',
     sourceFolderMode: 'auto',
-    cronSchedule: '30 2,6,10,14,18,22 * * *',
+    cronSchedule: '',
     schedulePreset: 'off',
     scheduleStartTime: '02:30',
     schedulerTimezone: 'system',
@@ -399,6 +473,8 @@ const defaultSettings = {
     notifyConflicts: 'true',
     notifyQC: 'true',
     notifyCompletedChapterMissing: 'true',
+    notifyBrokenPagesRecovered: 'true',
+    notifyLooseChaptersProcessed: 'true',
     notifyIncludeDuration: 'true',
     notifyIncludeFolderSummary: 'true',
     notifyIncludeFailureDetails: 'true',
