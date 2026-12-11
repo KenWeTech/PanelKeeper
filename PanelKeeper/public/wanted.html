@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#090807">
+<title>Wanted Chapters · PanelKeeper</title>
+<link rel="stylesheet" href="/wanted.css">
+</head>
+<body>
+<header class="app-header">
+  <div class="header-inner">
+    <div class="brand">
+      <a class="brand-mark" href="/" title="PanelKeeper home" aria-label="PanelKeeper home">P</a>
+      <div><div class="brand-name">PanelKeeper</div><div class="brand-subtitle">Manga Library Manager</div></div>
+    </div>
+  </div>
+</header>
+<main class="shell">
+<section class="page-head">
+  <div><h1 class="title">Wanted Chapters</h1><p class="sub">Chapter gaps, pending downloads, and your checklist.</p></div>
+  <div class="header-actions"><button id="refresh" class="btn primary">↻ Refresh now</button><button id="rescan" class="btn">Rescan inventory</button></div>
+</section>
+<section class="work-summary" aria-label="Wanted chapters, downloads and checklist totals">
+  <div class="work-summary-group">
+    <h2>Library gaps</h2>
+    <div class="work-metric">
+      <strong class="work-metric-number" id="sum-series">—</strong>
+      <div class="work-metric-text"><strong>Series with gaps</strong><span>Scanned manga with chapter gaps, matching Library Manager. Incoming-only and tracked-only series are not included.</span></div>
+    </div>
+    <div class="work-metric">
+      <strong class="work-metric-number" id="sum-missing">—</strong>
+      <div class="work-metric-text"><strong>Missing chapter gaps</strong><span>Saved chapter gaps from the latest library inventory, before filtering. Personal checklist and completed-series history appear separately in the list.</span></div>
+    </div>
+  </div>
+  <div class="work-summary-group">
+    <h2>Downloads &amp; tracking</h2>
+    <div class="work-metric">
+      <strong class="work-metric-number" id="sum-pending">—</strong>
+      <div class="work-metric-text"><strong>Incoming chapter files</strong><span><b id="sum-replacements">—</b> files matching missing chapters · <b id="sum-additional">—</b> additional incoming files · <b id="sum-firstimport">—</b> awaiting first import. All sources.</span></div>
+    </div>
+    <div class="work-metric">
+      <strong class="work-metric-number" id="sum-tracked">—</strong>
+      <div class="work-metric-text"><strong>Personal checklist entries</strong><span>Chapters you have saved for your own follow-up.</span></div>
+    </div>
+  </div>
+</section>
+<section class="toolbar" aria-label="Find and filter"><div class="field search"><label for="search">Search series, chapter, file or note</label><input id="search" autocomplete="off" type="search" placeholder="Find a manga, chapter or downloader file…"></div><div class="field"><label for="filter">Show</label><select id="filter"><option value="all">Missing + incoming</option><option value="missing">Missing, not downloaded</option><option value="pending">Pending replacements</option><option value="tracked">My tracked chapters</option><option value="manual">My added chapters</option><option value="resolved">Resolved checklist entries</option></select></div><div class="field"><label for="sort">Sort series</label><select id="sort"><option value="name_asc">Series A–Z</option><option value="name_desc">Series Z–A</option><option value="missing_asc">Fewest missing first</option><option value="missing_desc">Most missing first</option><option value="pending_desc">Most pending downloads first</option><option value="pending_asc">Fewest pending downloads first</option></select></div><div class="field"><label for="pageSize">Series per page</label><select id="pageSize"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option><option value="250">250</option></select></div></section>
+<div class="status-line" aria-live="polite"><span class="live-dot" id="live-dot"></span><strong id="live-status">Connecting…</strong><span id="checked-time"></span></div>
+<div id="warnings" aria-live="polite"></div>
+<div class="results-controls">
+  <span class="results-heading" id="result-count">Chapter worklist</span>
+  <div class="bulk-expand"><button class="btn small ghost" type="button" id="expandAll">Expand all</button><button class="btn small ghost" type="button" id="collapseAll">Collapse all</button></div>
+</div>
+<section class="cards" id="results" aria-label="Series chapter worklist"><div class="empty">Loading library inventory and download folder…</div></section>
+<nav class="pager" aria-label="Results pagination"><button class="btn" id="previous">← Previous</button><span id="pager">—</span><button class="btn" id="next">Next →</button></nav>
+
+</main><button id="backToTop" class="btn back-to-top" type="button" title="Back to top" aria-label="Back to top">↑</button><div class="toast hidden" role="status" id="toast"></div>
+<script src="/wanted.js" defer></script>
+</body></html>
