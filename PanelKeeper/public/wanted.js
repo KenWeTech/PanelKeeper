@@ -46,11 +46,15 @@
     function updateStats(data){
         $('sum-series').textContent=number(data.stats?.seriesWithGaps);
         $('sum-missing').textContent=number(data.stats?.missing);
+        $('sum-broken').textContent=number(data.stats?.brokenChapters);
+        $('sum-broken-overlap').textContent=number(data.stats?.brokenAndMissing);
         $('sum-pending').textContent=number(data.stats?.pending);
         $('sum-replacements').textContent=number(data.stats?.pendingReplacements);
         $('sum-additional').textContent=number(data.stats?.incomingAdditional);
         $('sum-firstimport').textContent=number(data.stats?.pendingFirstImport);
         $('sum-tracked').textContent=number(data.stats?.tracked);
+        const brokenFilter=$('filter').querySelector('option[value="broken"]');
+        if(brokenFilter)brokenFilter.textContent=`Broken chapters (${number(data.stats?.brokenChapters)})`;
         $('checked-time').textContent=`· Downloads checked ${timestamp(data.downloads?.checkedAt)} · Inventory updates after pipeline/catalog scans`;
         $('live-status').textContent=data.downloads?.configured
             ? data.downloads.available ? 'Live monitoring · 20s' : 'Downloads unavailable'
@@ -155,15 +159,23 @@
         details.open=was===undefined ? initial : was;
         details.addEventListener('toggle',()=>openSeries.set(series.series,details.open));
         const summary=node('summary');
-        const countRail=node('div','series-count');
+        const countRail=node('div','series-status-rail');
         const missing=Number(series.missingTotal??series.missingCount??0);
         const incoming=Number(series.pendingCount||0);
         const replacing=Number(series.pendingReplacementCount||0);
         const additional=Number(series.incomingAdditionalCount||0);
         const firstImport=Number(series.pendingFirstImportCount||0);
 
-        countRail.append(node('b','',series.mappedAwaitingImport?'—':number(missing)));
-        countRail.append(node('span','',series.mappedAwaitingImport?'Not yet scanned':`Missing chapter${missing===1?'':'s'}`));
+        const missingCount=node('div','series-count');
+        missingCount.append(node('b','',series.mappedAwaitingImport?'—':number(missing)));
+        missingCount.append(node('span','',series.mappedAwaitingImport?'Not yet scanned':'Missing'));
+        countRail.append(missingCount);
+        if(series.brokenCount){
+            const brokenCount=node('div','series-count count-broken');
+            brokenCount.append(node('b','',number(series.brokenCount)));
+            brokenCount.append(node('span','','Broken'));
+            countRail.append(brokenCount);
+        }
         const header=node('div','series-header');
         const nameRow=node('div','series-name-row');
         nameRow.append(node('div','name',series.series),copyTitleButton(series.series));
@@ -177,7 +189,7 @@
         if(series.mappedAwaitingImport)meta.append(tag(series.mappedLibraryUnavailable?'Mapped · library unavailable':'Mapped · awaiting first import','pending'));
         else if(!series.scanned)meta.append(tag('Inventory unscanned','warn'));
         header.append(meta);
-        appendRangeSummary(header,series);
+        if($('filter').value!=='incoming')appendRangeSummary(header,series);
         summary.append(header,countRail,node('span','caret','⌄'));
         details.append(summary);
         const inside=node('div','inside');
@@ -185,12 +197,42 @@
         if(!series.mappedAwaitingImport)
             tools.append(node('div','source-caption',`Library inventory: ${timestamp(series.lastScannedAt)}`));
         inside.append(tools);
+        if(series.brokenCount){
+            const broken=node('section','broken-chapter-list');
+            broken.append(node('strong','broken-chapter-heading',`${number(series.brokenCount)} broken chapter${series.brokenCount===1?'':'s'}`));
+            const files=node('ul','broken-chapter-items');
+            for(const entry of series.brokenEntries||[]) {
+                const location={library:'In Library',downloads:'In Downloads',recovery:'In Recovery',expired:'Recovery expired'}[entry.source]||'Location unavailable';
+                const line=node('li','',`${entry.file} · ${location}`);
+                if(entry.alsoMissing)line.append(node('span','pending-file',' · Also Missing'));
+                if(entry.pendingReplacements?.length) {
+                    line.append(node('span','pending-file',` · ${number(entry.pendingReplacements.length)} replacement${entry.pendingReplacements.length===1?'':'s'} in Downloads`));
+                }
+                files.append(line);
+            }
+            broken.append(files);
+            if(series.brokenTruncated)broken.append(node('p','hint','Showing the first 100 filenames.'));
+            inside.append(broken);
+        }
+        if(series.possiblyHiddenGap){
+            const gap=series.possiblyHiddenGap;
+            const container=node('div',gap.dismissed?'hidden-gap-dismissed':'notice hidden-gap-warning');
+            container.append(node('span','',gap.dismissed?
+                `Previously dismissed possible gap: ${number(gap.from)}–${number(gap.to)}.`:
+                `Possible earlier gap: chapters ${number(gap.from)}–${number(gap.to)} are no longer inferred because a higher broken chapter was removed (${gap.anchor}). The Missing count is unchanged.`));
+            const action=button(gap.dismissed?'Reopen warning':'Mark expected',async()=>{
+                try {await send('/api/wanted/gap-review','POST',{series:series.series,recoveryId:gap.recoveryId,dismissed:!gap.dismissed});
+                    await load(false,true);
+                }catch(error){toast(error.message);}
+            },'btn small ghost');
+            container.append(action);inside.append(container);
+        }
         const entries=node('div','entries');
         const renderEntries=()=>{
             entries.replaceChildren();
             const count=shownRows.get(series.series)||35;
             const parts=(series.items||[]).slice(0,count);
-            if(!series.items?.length && !series.mappedAwaitingImport)
+            if(!series.items?.length && !series.mappedAwaitingImport && $('filter').value!=='incoming')
                 entries.append(node('p','muted','No missing chapters in this view.'));
             for(const item of parts) entries.append(chapterRow(series,item));
             if(series.items.length>count){
@@ -277,6 +319,7 @@
             const row=node('div','incoming-line');
             row.append(node('span','filename',file.file));
             row.append(tag(series.mappedAwaitingImport?'Awaiting first import':
+                file.replacementType==='broken'?'Pending broken chapter replacement':
                 file.matched?'Pending missing chapter':'Additional incoming chapter',
                 file.matched?'pending':'incoming'));
             row.append(node('span','origin',file.folder));

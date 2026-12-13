@@ -7,7 +7,9 @@ const AUTO_QC_ACTION_KEYS = Object.freeze([
     'autoQCApplyComicInfo',
     'autoQCResolveDuplicates',
     'autoQCRouteToReview',
+    'autoQCHandleUnsupportedImages',
     'autoQCRouteUnsupportedImages',
+    'autoQCRemoveSvgIco',
     'autoQCConvertJxl',
     'autoQCDuplicateNoReview',
     'autoQCBlankNoReview',
@@ -30,7 +32,8 @@ const AUTO_QC_ACTION_KEYS = Object.freeze([
 ]);
 
 const DEFAULT_AUTO_QC_ACTION_SETTINGS = Object.freeze(Object.fromEntries(
-    AUTO_QC_ACTION_KEYS.map(key => [key, ['autoQCDuplicateNoReview', 'autoQCBlankNoReview', 'autoQCBlacklistNoReview', 'autoQCBrokenNoReview', 'autoQCBrokenAnyPage', 'autoQCBlacklistIncludeVisual', 'autoQCRemoveBlacklistedPages', 'autoQCRouteUnsupportedImages', 'autoQCConvertJxl', 'autoQCRemoveDuplicatePages', 'autoQCRemoveBlankPages', 'autoQCBlankFirstOnly', 'autoQCProcessLooseChapters', 'autoQCLooseDownloads', 'autoQCRecoverAllBrokenPages', 'autoQCArchiveEmptyCbz', 'autoQCDuplicateRemoveNonAdjacent', 'autoQCDuplicateRemoveBookends'].includes(key) ? 'false' : 'true'])
+    AUTO_QC_ACTION_KEYS.filter(key => key !== 'autoQCHandleUnsupportedImages')
+        .map(key => [key, ['autoQCDuplicateNoReview', 'autoQCBlankNoReview', 'autoQCBlacklistNoReview', 'autoQCBrokenNoReview', 'autoQCBrokenAnyPage', 'autoQCBlacklistIncludeVisual', 'autoQCRemoveBlacklistedPages', 'autoQCHandleUnsupportedImages', 'autoQCRouteUnsupportedImages', 'autoQCRemoveSvgIco', 'autoQCConvertJxl', 'autoQCRemoveDuplicatePages', 'autoQCRemoveBlankPages', 'autoQCBlankFirstOnly', 'autoQCProcessLooseChapters', 'autoQCLooseDownloads', 'autoQCRecoverAllBrokenPages', 'autoQCArchiveEmptyCbz', 'autoQCDuplicateRemoveNonAdjacent', 'autoQCDuplicateRemoveBookends'].includes(key) ? 'false' : 'true'])
 ));
 
 function getAutomaticQcActions(readSetting) {
@@ -50,6 +53,11 @@ function getAutomaticQcActions(readSetting) {
 
     const brokenAnyPage = recoverAllBrokenPages && selected('autoQCBrokenAnyPage');
     const blacklistIncludeVisual = removeBlacklistedPages && selected('autoQCBlacklistIncludeVisual');
+
+    const savedUnsupportedMaster = readSetting('autoQCHandleUnsupportedImages', '');
+    const handleUnsupportedImages = savedUnsupportedMaster === '' || savedUnsupportedMaster == null
+        ? selected('autoQCRouteUnsupportedImages') || selected('autoQCRemoveSvgIco')
+        : String(savedUnsupportedMaster).toLowerCase() === 'true';
     return {
         repairNames,
         noReviewDuplicates, noReviewBlanks, noReviewBlacklist, noReviewBroken,
@@ -59,7 +67,9 @@ function getAutomaticQcActions(readSetting) {
         applyComicInfo: enabled('autoQCApplyComicInfo'),
         resolveDuplicates: enabled('autoQCResolveDuplicates'),
         routeToReview: enabled('autoQCRouteToReview'),
-        routeUnsupportedImages: selected('autoQCRouteUnsupportedImages'),
+        handleUnsupportedImages,
+        routeUnsupportedImages: handleUnsupportedImages && selected('autoQCRouteUnsupportedImages'),
+        removeSvgIco: handleUnsupportedImages && selected('autoQCRemoveSvgIco'),
         convertJxl: selected('autoQCConvertJxl'),
         removeBlacklistedPages, removeDuplicatePages, removeBlankPages,
         processLooseChapters: selected('autoQCProcessLooseChapters'),
@@ -144,7 +154,7 @@ function hasAutomaticQcActionableIssue(issues, actions, comicInfoPolicy) {
             case 'has_xml':
                 return actions.applyComicInfo && comicInfoPolicy !== 'leave';
             case 'unsupported_image_format':
-                return actions.routeUnsupportedImages || actions.convertJxl;
+                return actions.routeUnsupportedImages || actions.convertJxl || actions.removeSvgIco;
             case 'blacklisted_image_pages':
                 return true;
             case 'duplicate_image_pages':
@@ -165,8 +175,15 @@ function hasAutomaticQcActionableIssue(issues, actions, comicInfoPolicy) {
     });
 }
 
+function selectSvgIcoImageEntries(imageEntries) {
+    if (!Array.isArray(imageEntries)) throw new TypeError('A validated CBZ image entry list is required.');
+    return imageEntries.filter(entry => entry && Number.isSafeInteger(entry.index) &&
+        typeof entry.name === 'string' && /\.(?:svg|ico)$/i.test(entry.name));
+}
+
 module.exports = {
     AUTO_QC_ACTION_KEYS,
+    selectSvgIcoImageEntries,
     DEFAULT_AUTO_QC_ACTION_SETTINGS,
     getAutomaticQcActions,
     mayRemoveImagePages,

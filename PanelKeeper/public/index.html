@@ -125,6 +125,16 @@
         .work-title { font-weight: 760; overflow-wrap: anywhere; }
         .work-meta { color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
         .work-actions { display: flex; flex-wrap: wrap; gap: 7px; justify-content: flex-end; }
+
+        #quality .qc-disposition-actions { justify-content: flex-end; gap: 6px; }
+        #quality .qc-disposition-actions > button {
+            box-sizing: border-box;
+            flex: 0 0 120px;
+            width: 120px;
+            text-align: center;
+            white-space: nowrap;
+        }
+        #quality th:last-child { text-align: right; }
         .small-button { padding: 7px 10px; font-size: 12px; }
         .table-wrap { overflow: auto; max-width: 100%; border:1px solid var(--border); border-radius:9px; background:var(--panel-2); scrollbar-gutter:stable; }
         table { border-collapse: collapse; width: 100%; min-width: 700px; }
@@ -193,7 +203,7 @@
         .auto-qc-details > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
         .auto-qc-content { padding:12px; border-top:1px solid var(--border); }
         .auto-qc-description { margin:0 0 12px; }
-        .auto-qc-duplicate-group { min-width:0; align-self:start; }
+        .auto-qc-duplicate-group { min-width:0; align-self:stretch; }
         .auto-qc-duplicate-body { min-width:0; flex:1; }
         .auto-qc-inline-options { margin-top:7px; }
         .auto-qc-inline-options > summary { cursor:pointer; font-size:12px; color:var(--accent); font-weight:600; }
@@ -322,7 +332,23 @@
         .library-chapter-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(180px, .65fr) minmax(135px,155px); gap:8px; align-items:start; border:1px solid var(--border); background:#0b1119; border-radius:8px; padding:9px; }
         .library-chapter-row input { margin:0; min-width:0; }
         .library-chapter-actions { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; }
+        .library-chapter-identity { display:flex; align-items:flex-start; gap:9px; min-width:0; }
+        .library-chapter-identity > div { min-width:0; flex:1; }
+        .library-studio-select { display:inline-flex; align-items:center; justify-content:center; flex:0 0 19px; width:19px; margin:1px 0 0; cursor:pointer; }
+        .library-studio-select input { margin:0; width:auto; min-width:0; }
         .library-chapter-actions button { white-space:normal; width:100%; min-height:39px; }
+
+        .library-chapter-row .library-chapter-label-input { min-width:0; width:100%; box-sizing:border-box; margin-top:46px; }
+        @media(max-width:650px){.library-chapter-row .library-chapter-label-input{margin-top:0;}}
+
+        .auto-qc-content > .settings-grid { align-items:stretch; gap:10px; }
+        .auto-qc-content > .settings-grid > .toggle-row { min-width:0; min-height:124px; height:100%; box-sizing:border-box; }
+        .auto-qc-content > .settings-grid > .toggle-row > div { min-width:0; }
+
+        #attention .work-row { grid-template-columns:minmax(0,1fr); align-items:start; gap:9px; }
+        #attention .work-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr)); gap:6px; justify-content:stretch; }
+        #attention .work-actions button { width:100%; min-width:0; white-space:normal; }
+        @media(max-width:480px){#attention .work-actions{grid-template-columns:repeat(2,minmax(0,1fr));}}
         .overview-details { margin:0 0 18px; padding:10px 13px; }
         .overview-details-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:7px; }
         .overview-details-head h3 { margin:0; font-size:13px; }
@@ -369,6 +395,12 @@
         body { min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; }
         main.shell { flex:1 0 auto; width:100%; }
         .app-version-footer { width:min(1500px, calc(100% - 48px)); margin:0 auto; padding:15px 0 calc(20px + env(safe-area-inset-bottom)); border-top:1px solid var(--border); color:var(--muted); font-size:12px; text-align:center; }
+        .version-check { appearance:none;display:inline;border:0;background:none;color:inherit;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px;padding:2px 3px;font:inherit;cursor:pointer; }
+        .version-check:hover,.version-check:focus-visible { color:var(--accent); }
+        .update-available { display:inline-block;margin-left:9px;padding:3px 8px;border-radius:5px;border:1px solid #96533a;background:#402015;color:#ffb18f;font-weight:800;text-decoration:none; }
+        .update-available[hidden],.version-check-result[hidden]{display:none!important}
+        .update-available:hover{color:#ffe4d4;border-color:var(--accent)}
+        .version-check-result{margin-left:8px;color:var(--muted)}
         @media (max-width:600px) { .app-version-footer { width:calc(100% - 28px); padding-bottom:calc(14px + env(safe-area-inset-bottom)); } }
         @media (max-width:700px) { .chapter-cover-design-grid, .chapter-cover-design-preview, .chapter-cover-option-row, .cover-source-option-row { grid-template-columns:1fr; } #covers .chapter-cover-option-row, #covers .cover-source-option-row { grid-template-columns:1fr !important; } .cover-source-option-card > .toggle-row { min-height:0; } .chapter-cover-design-preview img { max-height:560px; } }
         .compare-header-controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
@@ -421,6 +453,14 @@
         .studio-blacklist-card .toolbar button { flex:1; min-width:0; }
         .studio-blacklist-card .toolbar input[type="number"] { flex:0 0 76px; width:76px; min-width:0; }
         @media(max-width:510px) { .studio-blacklist-grid{grid-template-columns:1fr;} }
+
+        #studio .studio-main-header {display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:12px;align-items:start;}
+        #studio .studio-main-header > div:first-child {min-width:0;overflow-wrap:anywhere;}
+        #studio .studio-main-actions {display:flex;flex-wrap:nowrap;gap:8px;justify-self:end;align-self:start;white-space:nowrap;}
+        #studio .studio-main-actions button {flex:0 0 auto;}
+        @media(max-width:520px){#studio .studio-main-header{grid-template-columns:minmax(0,1fr);}
+          #studio .studio-main-actions{justify-self:end;max-width:100%;}
+          #studio .studio-main-actions button{padding:8px 10px;font-size:12px;}}
         .studio-workspace-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
         .studio-workspace-panel { min-width:0; display:flex; flex-direction:column; gap:10px; padding:20px; border:1px solid var(--border); border-radius:11px; background:var(--panel-2); }
         .studio-mode-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
@@ -437,9 +477,31 @@
         .studio-queue-toast[hidden]{display:none !important;}
         .studio-queue-toast {position:fixed;bottom:20px;right:20px;z-index:1100;background:var(--panel-3);border:1px solid var(--border);color:var(--text);padding:10px 14px;border-radius:8px;box-shadow:var(--shadow);max-width:min(380px,calc(100vw - 24px));}
         @media (max-width:720px) {.studio-queue-row{grid-template-columns:auto minmax(0,1fr);} .studio-queue-actions{grid-column:1/-1;justify-content:flex-start;} }
+        .studio-workspace-preview-results{max-height:480px;overflow:auto;border:1px solid var(--border);padding:14px;border-radius:8px;}
+        .studio-workspace-preview-results details{margin:8px 0;padding:8px;border:1px solid var(--border);border-radius:6px;}
+        .studio-workspace-preview-results li{padding:3px 0;overflow-wrap:anywhere;}
+        .studio-merge-draft-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; }
+        .studio-merge-draft-page { min-width:0; display:flex; flex-direction:column; gap:7px; padding:9px; border:1px solid var(--border); border-radius:8px; background:var(--panel-2); }
+        .studio-merge-draft-page.is-excluded { opacity:.55; }
+        .studio-merge-draft-page img { width:100%; height:180px; object-fit:contain; border-radius:5px; background:#090d13; }
+        .studio-draft-zoom {display:block;width:100%;padding:0;border:0;background:transparent;cursor:zoom-in;}
+        .studio-draft-zoom:focus-visible {outline:2px solid var(--accent);outline-offset:3px;}
+        .studio-queue-row.is-grouped{border-color:#566b89;}
+        .studio-group-preview{font-weight:700;}
+        .studio-merge-draft-page .work-meta { overflow-wrap:anywhere; }
+        .studio-merge-draft-page .toolbar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+        .studio-merge-draft-page .toolbar button { min-width:0; padding:6px 4px; }
+        .studio-merge-draft-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:12px 0; }
+        .studio-merge-draft-toolbar .toolbar { flex-wrap:wrap; }
+
         .studio-workspace-preview span { padding:6px 9px; border:1px dashed var(--border); border-radius:7px; font-size:12px; color:var(--muted); }
         .studio-blacklist-modal-content { width:min(1060px,96vw); max-height:90dvh; overflow:hidden; display:flex; flex-direction:column; }
-        .studio-blacklist-header { flex:0 0 auto; display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; padding-bottom:12px; border-bottom:1px solid var(--border); }
+        .studio-blacklist-header { flex:0 0 auto; display:grid; grid-template-columns:minmax(0,1fr) max-content; grid-template-areas:"title actions" "summary summary"; gap:8px 10px; align-items:start; padding-bottom:12px; border-bottom:1px solid var(--border); }
+        .studio-blacklist-header > h2 {grid-area:title;min-width:0;margin:0;overflow-wrap:anywhere;}
+        .studio-blacklist-header-actions {grid-area:actions;display:flex;gap:6px;flex-wrap:nowrap;justify-self:end;align-self:start;white-space:nowrap;}
+        .studio-blacklist-header-actions > button {flex:0 0 auto;}
+        .studio-blacklist-summary {grid-area:summary;min-width:0;overflow-wrap:anywhere;}
+        @media(max-width:440px){.studio-blacklist-header-actions button{padding:7px 8px;font-size:11px;}}
         #studioBlacklistGrid, #studioWhitelistGrid { flex:1 1 auto; min-height:0; overflow-y:auto; padding:12px; align-content:start; border:1px solid var(--border); border-radius:8px; background:var(--panel-2); scrollbar-gutter:stable; }
         @media(max-width:740px) { .studio-workspace-grid { grid-template-columns:1fr; } .studio-workspace-panel { padding:14px; } }
         .compare-content { width: 100vw; height: var(--compare-vh, 100dvh); max-width: none; max-height: var(--compare-vh, 100dvh); display: flex; flex-direction: column; overflow: hidden; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); border-radius: 0; transform: translateY(var(--compare-vv-top, 0px)); }
@@ -970,7 +1032,7 @@
 
         <section id="conflicts" class="view">
             <div class="card">
-                <div class="section-title queue-heading"><div><h2>Chapter Conflict Manager</h2><p class="muted">Review incoming CBZ files that match an existing chapter. Compare both versions, choose which copy to keep, or send the pair to Files Needing Attention. Replaced files are preserved in Recovery.</p></div><button class="secondary small-button" onclick="loadConflicts(0)">Refresh</button></div>
+                <div class="section-title queue-heading"><div><h2>Chapter Conflict Manager</h2><p class="muted">Review incoming CBZ files that match an existing chapter. Compare both versions, choose which copy to keep, or send the pair to Files Needing Attention. Replaced files are preserved in Recovery.</p></div><button class="secondary small-button" onclick="refreshConflictView()">Refresh</button></div>
                 <div class="queue-toolbar queue-toolbar-standard">
                     <input id="conflictSearch" type="search" placeholder="Search text or punctuation · # = one digit (e.g. Chapter ## - )" autocomplete="off">
                     <select id="conflictSeriesFilter"><option value="">All series</option></select>
@@ -994,7 +1056,7 @@
 
         <section id="attention" class="view">
             <div class="card">
-                <div class="section-title queue-heading"><div><h2>Files Needing Attention</h2><p class="muted">Files that could not be processed safely appear here. Correct chapter details, retry processing, dismiss the review record, or move the CBZ to Recovery. Permanent deletion is managed through Recovery, including its optional age-based expiration.</p></div><button class="secondary small-button" onclick="loadIssues(0)">Refresh</button></div>
+                <div class="section-title queue-heading"><div><h2>Files Needing Attention</h2><p class="muted">Files that could not be processed safely appear here. Correct chapter details, retry processing, dismiss the review record, or move the CBZ to Recovery. Permanent deletion is managed through Recovery, including its optional age-based expiration.</p></div><button class="secondary small-button" onclick="refreshAttentionView()">Refresh</button></div>
                 <div class="queue-toolbar balanced-filter-toolbar">
                     <input id="issueSearch" type="search" placeholder="Search text or punctuation · # = one digit (e.g. Chapter ## - )" autocomplete="off">
                     <select id="issueSeriesFilter" aria-label="Filter Attention by series"><option value="">All series</option></select>
@@ -1026,7 +1088,7 @@
 
         <section id="recovery" class="view">
             <div class="card">
-                <div class="section-title queue-heading"><div><h2>Recovery</h2><p class="muted">Browse previous chapter versions and files removed during library maintenance or from Attention. Restore downloads to their original source or chapters to the library. Restore items here, delete them permanently, or let the optional Recovery retention setting expire old backups after a pipeline run.</p></div><button class="secondary small-button" onclick="loadRecovery(0)">Refresh</button></div>
+                <div class="section-title queue-heading"><div><h2>Recovery</h2><p class="muted">Browse previous chapter versions and files removed during library maintenance or from Attention. Restore downloads to their original source or chapters to the library. Restore items here, delete them permanently, or let the optional Recovery retention setting expire old backups after a pipeline run.</p></div><button class="secondary small-button" onclick="refreshRecoveryView()">Refresh</button></div>
                 <div class="queue-toolbar queue-toolbar-standard"><input id="recoverySearch" type="search" placeholder="Search text or punctuation · # = one digit (e.g. Chapter ## - )" autocomplete="off"><select id="recoverySeriesFilter" aria-label="Filter Recovery by series"><option value="">All series</option></select><select id="recoveryIssueFilter" aria-label="Filter Recovery by reason"><option value="">All Recovery reasons</option></select><select id="recoveryPageSize" aria-label="Recovery rows per page"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select></div>
                 <div class="queue-actions">
                     <button class="good small-button" onclick="bulkRecovery('restore')">Restore Selected</button>
@@ -1045,15 +1107,15 @@
 
         <section id="studio" class="view">
             <div class="card studio-workspace">
-                <div class="section-title">
-                    <div><h2>Studio <span class="tag">Beta</span></h2><p class="muted">Merge / Split Chapters and Page Editing are planned. Image Blacklist and Image Whitelist are available now.</p></div>
-                    <div class="toolbar"><button type="button" class="secondary" onclick="openStudioBlacklist()">Image Blacklist</button><button type="button" class="secondary" onclick="openStudioWhitelist()">Image Whitelist</button></div>
+                <div class="section-title studio-main-header">
+                    <div><h2>Studio <span class="tag">Beta</span></h2><p class="muted">Prepare a merge with existing chapters. Image Blacklist and Whitelist remain available; Split and advanced editing are planned.</p></div>
+                    <div class="studio-main-actions"><button type="button" class="secondary" onclick="openStudioBlacklist()">Image Blacklist</button><button type="button" class="secondary" onclick="openStudioWhitelist()">Image Whitelist</button></div>
                 </div>
                 <div class="studio-workspace-grid">
                     <section class="studio-workspace-panel" aria-labelledby="studioMergeHeading">
-                        <div class="studio-mode-heading"><h3 id="studioMergeHeading">Merge / Split Chapters</h3><span class="tag">Coming Soon</span></div>
-                        <p class="muted">Combine separate chapter releases, separate a combined release, or split a whole volume into chapters.</p>
-                        <div class="studio-workspace-preview" aria-hidden="true"><span>Merge</span><span>Split</span><span>Arrange</span><span>Preview</span></div>
+                        <div class="studio-mode-heading"><h3 id="studioMergeHeading">Merge Chapters</h3><span class="tag">Preview</span></div>
+                        <p class="muted">Queue chapters, group them, inspect the combined page list and arrange source files before merging. Preview never changes the originals.</p>
+                        <div class="studio-workspace-preview" aria-hidden="true"><span>Queue</span><span>Group</span><span>Arrange sources</span><span>Preview</span></div>
                     </section>
                     <section class="studio-workspace-panel" aria-labelledby="studioPagesHeading">
                         <div class="studio-mode-heading"><h3 id="studioPagesHeading">Page Editing</h3><span class="tag">Coming Soon</span></div>
@@ -1061,16 +1123,18 @@
                         <div class="studio-workspace-preview" aria-hidden="true"><span>Inspect</span><span>Crop</span><span>Preview</span></div>
                     </section>
                 </div>
-                <section class="studio-workspace-empty" id="studioWorkQueue" hidden aria-labelledby="studioWorkspaceHeading">
+                <section class="studio-workspace-empty" id="studioWorkQueue" aria-labelledby="studioWorkspaceHeading">
                     <div class="studio-mode-heading"><h3 id="studioWorkspaceHeading">Studio Work Queue</h3><span id="studioQueueCount" class="pill">0</span></div>
                     <div class="toolbar">
-                        <button type="button" class="secondary small-button" onclick="loadStudioQueue()">Refresh</button>
+                        <button type="button" class="secondary small-button" onclick="refreshStudioView()">Refresh</button>
                         <button type="button" class="secondary small-button" onclick="selectStudioQueueShown(true)">Select shown</button>
                         <button type="button" class="secondary small-button" onclick="selectStudioQueueShown(false)">Clear selection</button>
                         <button type="button" class="secondary small-button" onclick="groupSelectedStudioQueue()">Group for Merge</button>
+                        <button type="button" class="primary small-button" onclick="previewSelectedStudioMerge()">Preview Merge</button>
                         <button type="button" class="secondary small-button" onclick="ungroupSelectedStudioQueue()">Ungroup</button>
                     </div>
-                    <div id="studioQueueList" class="work-list"><div class="empty">No chapters in Studio. Queue one or more CBZs from Manage Library or a page viewer.</div></div>
+                    <div id="studioQueueList" class="work-list"><div class="empty">No chapters queued. Open a chapter in the Library page viewer and choose Send to Studio.</div></div>
+                    <div id="studioMergePreview" class="studio-workspace-preview-results" hidden aria-live="polite"></div>
                     <div class="pagination"><span id="studioQueueSummary" class="muted">0 chapters queued</span><div class="right"><button type="button" class="secondary small-button" id="studioQueuePrevious" onclick="changeStudioQueuePage(-1)">Previous</button><span id="studioQueuePageNumber" class="muted">1 / 1</span><button type="button" class="secondary small-button" id="studioQueueNext" onclick="changeStudioQueuePage(1)">Next</button></div></div>
                 </section>
             </div>
@@ -1154,7 +1218,20 @@
                             <div class="toggle-row"><input id="autoQCResolveDuplicates" type="checkbox" onchange="toggleAutoQcAction('autoQCResolveDuplicates')"><div><label for="autoQCResolveDuplicates">Resolve duplicate chapters</label><div class="field-help">Move automatic duplicate losers into Recovery. If disabled, duplicate chapter candidates remain visible in QC without moving files.</div></div></div>
                             <div class="toggle-row"><input id="autoQCRouteToReview" type="checkbox" onchange="toggleAutoQcAction('autoQCRouteToReview')"><div><label for="autoQCRouteToReview">Route unresolved issues to review</label><div class="field-help">Send invalid archives, unparseable filenames, and collisions to Attention or Conflicts for review. Disabling keeps findings in QC.</div></div></div>
                             <div class="toggle-row"><input id="autoQCConvertJxl" type="checkbox" onchange="toggleAutoQcAction('autoQCConvertJxl')"><div><label for="autoQCConvertJxl">Automatically convert JXL pages</label><div class="field-help">Convert JXL pages in new or accepted chapters to lossless WebP, or PNG when needed. Other pages are preserved, and a copy of the original CBZ is saved in Recovery before replacement. Some HDR and color information may not be preserved.</div></div></div>
-                            <div class="toggle-row"><input id="autoQCRouteUnsupportedImages" type="checkbox" onchange="toggleAutoQcAction('autoQCRouteUnsupportedImages')"><div><label for="autoQCRouteUnsupportedImages">Send unsupported image formats to Attention</label><div class="field-help">Add CBZs with unsupported image pages (such as JXL, SVG, ICO, or HEIC) to Attention. When JXL conversion is enabled, it runs first; any unsupported pages still remaining are flagged for review.</div></div></div>
+                            <div class="toggle-row auto-qc-duplicate-group">
+                                <input id="autoQCHandleUnsupportedImages" type="checkbox" onchange="toggleAutoQcUnsupportedMaster()">
+                                <div class="auto-qc-duplicate-body">
+                                    <label for="autoQCHandleUnsupportedImages">Handle unsupported image formats</label>
+                                    <div class="field-help">Choose what Automatic QC should do with unsupported image pages. Existing JXL conversion remains a separate setting above.</div>
+                                    <details id="autoQCUnsupportedDetails" class="auto-qc-inline-options" aria-disabled="true">
+                                        <summary>Unsupported-image handling</summary>
+                                        <fieldset id="autoQCUnsupportedOptions" disabled>
+                                            <div class="auto-qc-inline-choice"><input id="autoQCRouteUnsupportedImages" type="checkbox" onchange="toggleAutoQcAction('autoQCRouteUnsupportedImages')"><div><label for="autoQCRouteUnsupportedImages">Send unsupported image formats to Attention</label><div class="field-help">Route unsupported pages remaining after enabled cleanup or JXL conversion for manual review.</div></div></div>
+                                            <div class="auto-qc-inline-choice"><input id="autoQCRemoveSvgIco" type="checkbox" onchange="toggleAutoQcAction('autoQCRemoveSvgIco')"><div><label for="autoQCRemoveSvgIco">Automatically remove SVG and ICO pages</label><div class="field-help">No individual review required. Only SVG and ICO image entries are deleted, after verifying an original CBZ copy in Recovery. Other formats are preserved; the empty-CBZ policy still applies.</div></div></div>
+                                        </fieldset>
+                                    </details>
+                                </div>
+                            </div>
                             <div class="toggle-row auto-qc-duplicate-group">
                                 <input id="autoQCProcessLooseChapters" type="checkbox" onchange="toggleAutoQcAction('autoQCProcessLooseChapters')">
                                 <div class="auto-qc-duplicate-body">
@@ -1207,7 +1284,7 @@
                                     <details id="autoQCBlankDetails" class="auto-qc-inline-options" aria-disabled="true">
                                         <summary>Blank-page handling</summary>
                                         <fieldset id="autoQCBlankOptions" disabled>
-                                            <div class="auto-qc-inline-choice"><input name="autoQCBlankScope" id="autoQCBlankAll" type="radio" value="all" checked onchange="saveAutoQcBlankScope()"><label for="autoQCBlankAll">All blank pages</label></div>
+                                            <div class="auto-qc-inline-choice"><input name="autoQCBlankScope" id="autoQCBlankAll" type="radio" value="all" checked onchange="saveAutoQcBlankScope()"><div><label for="autoQCBlankAll">All blank pages</label><div class="field-help">Automatically removes verified white or transparent blank pages. Verified black or other solid-color pages go to Attention unless Process without review is enabled.</div></div></div>
                                             <div class="auto-qc-inline-choice"><input name="autoQCBlankScope" id="autoQCBlankFirst" type="radio" value="first" onchange="saveAutoQcBlankScope()"><label for="autoQCBlankFirst">First blank page only</label></div>
                                             <div class="auto-qc-inline-choice auto-qc-no-review"><input id="autoQCBlankNoReview" type="checkbox" onchange="toggleAutoQcNoReview('autoQCBlankNoReview')"><div><label for="autoQCBlankNoReview">Process without review</label><span class="auto-qc-caution"><strong>⚠ Caution:</strong> A mistaken blank detection could remove legitimate artwork.</span></div></div>
                                         </fieldset>
@@ -1290,7 +1367,7 @@
 
         <section id="library" class="view">
             <div class="card">
-                <div class="section-title"><div><h2>Library Manager</h2><p class="muted">Inspect a manga’s chapter inventory, identify gaps and duplicate chapter numbers, rename or merge folders, and move unwanted chapters to Recovery. Mark a manga complete to track chapters that later go missing.</p></div><div class="toolbar"><button class="secondary" onclick="loadLibraryCatalog()">Refresh</button><button onclick="startLibraryInventoryScan()">Scan Inventory</button></div></div>
+                <div class="section-title"><div><h2>Library Manager</h2><p class="muted">Inspect a manga’s chapter inventory, identify gaps and duplicate chapter numbers, rename or merge folders, and move unwanted chapters to Recovery. Mark a manga complete to track chapters that later go missing.</p></div><div class="toolbar"><button class="secondary" onclick="refreshLibraryCatalogView()">Refresh</button><button onclick="startLibraryInventoryScan()">Scan Inventory</button></div></div>
                 <div id="libraryScanStatus" class="notice" style="display:none" aria-live="polite"></div>
                 <div class="library-layout">
                     <div>
@@ -1322,7 +1399,7 @@
                             <div class="field"><label for="libraryDeleteRange">Move chapter or range to Recovery</label><input id="libraryDeleteRange" type="text" placeholder="17.1 or 12-20"><button class="danger small-button" onclick="deleteLibraryChapterRange()">Remove Chapter(s)</button><div class="field-help">Moves matching CBZ files to Recovery; it does not permanently delete them. Ranges are inclusive and numeric.</div></div>
                         </div>
                         <div class="field"><label for="libraryNotes">Manga notes</label><textarea id="libraryNotes" rows="2" placeholder="Optional notes, release status, source details…"></textarea><button class="secondary small-button" onclick="saveLibraryNotes()">Save Notes</button></div>
-                        <div class="section-title chapter-inventory-header"><h3 style="margin:0">Chapter Inventory</h3></div><div class="chapter-inventory-summary-row"><p class="muted" id="libraryChapterSummary">Loading chapters…</p><div class="chapter-inventory-controls"><select id="libraryChapterKindFilter" aria-label="Filter chapter inventory"><option value="all">All CBZ files</option><option value="chapters">Regular chapters</option><option value="specials">Specials</option><option value="volume-files">Whole-volume files</option><option value="volume-chapters">Volume-assigned chapters</option><option value="unparsed">Unparsed filenames</option><option value="duplicates">Duplicate chapter IDs</option></select><select id="libraryChapterPageSize" aria-label="Chapters per page"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select></div></div>
+                        <div class="section-title chapter-inventory-header"><h3 style="margin:0">Chapter Inventory</h3><div class="toolbar"><button type="button" class="secondary small-button" onclick="selectLibraryStudioShown(true)">Select shown</button><button type="button" class="secondary small-button" onclick="selectLibraryStudioShown(false)">Clear shown</button><button type="button" class="secondary small-button" onclick="renameLibrarySelected()">Rename Selected (<span id="libraryRenameSelectedCount">0</span>)</button><button type="button" class="primary small-button" onclick="queueLibraryStudioSelected()">Send to Studio (<span id="libraryStudioSelectedCount">0</span>)</button></div></div><div class="chapter-inventory-summary-row"><p class="muted" id="libraryChapterSummary">Loading chapters…</p><div class="chapter-inventory-controls"><select id="libraryChapterKindFilter" aria-label="Filter chapter inventory"><option value="all">All CBZ files</option><option value="chapters">Regular chapters</option><option value="specials">Specials</option><option value="volume-files">Whole-volume files</option><option value="volume-chapters">Volume-assigned chapters</option><option value="unparsed">Unparsed filenames</option><option value="duplicates">Duplicate chapter IDs</option></select><select id="libraryChapterPageSize" aria-label="Chapters per page"><option value="25">25 per page</option><option value="50" selected>50 per page</option><option value="100">100 per page</option><option value="250">250 per page</option></select></div></div>
                         <div class="pagination" style="margin:8px 0 14px"><span id="libraryChapterPageSummaryTop" class="muted"></span><div class="right"><button class="secondary small-button" id="libraryChapterPrevTop" onclick="changeLibraryChapterPage(-1)">Previous</button><div id="libraryChapterPageNumbersTop" class="page-number-list" aria-label="Chapter inventory pages (top)"></div><label class="page-jump" for="libraryChapterPageJumpTop">Go to <input id="libraryChapterPageJumpTop" type="number" min="1" value="1" aria-label="Chapter inventory page (top)"><span id="libraryChapterPageCountTop">/ 1</span><button class="secondary small-button" onclick="jumpLibraryChapterPage('top')">Go</button></label><button class="secondary small-button" id="libraryChapterNextTop" onclick="changeLibraryChapterPage(1)">Next</button></div></div>
                         <div id="libraryChapterList" class="library-chapter-list"><div class="empty">Select a manga to view its chapters.</div></div>
                         <div class="pagination"><span id="libraryChapterPageSummary" class="muted"></span><div class="right"><button class="secondary small-button" id="libraryChapterPrev" onclick="changeLibraryChapterPage(-1)">Previous</button><div id="libraryChapterPageNumbers" class="page-number-list" aria-label="Chapter inventory pages"></div><label class="page-jump" for="libraryChapterPageJump">Go to <input id="libraryChapterPageJump" type="number" min="1" value="1" aria-label="Chapter inventory page"><span id="libraryChapterPageCount">/ 1</span><button class="secondary small-button" onclick="jumpLibraryChapterPage()">Go</button></label><button class="secondary small-button" id="libraryChapterNext" onclick="changeLibraryChapterPage(1)">Next</button></div></div>
@@ -1578,12 +1655,14 @@
                     <div class="field"><label for="kavitaApiKey">Kavita Auth Key</label><input id="kavitaApiKey" type="password" autocomplete="new-password" placeholder="Paste an Auth Key; blank keeps the saved key"><div class="field-help">Create an Auth Key in Kavita under User Settings → Manage Auth Keys. It is stored in PanelKeeper's server-side settings database and is never returned to the browser. </div></div>
                 </div>
                 <div class="toolbar"><button id="kavitaSaveConnectionButton" type="button" onclick="saveKavitaConnection()">Test &amp; Save Kavita Connection</button><span id="kavitaConnectionStatus" class="muted" aria-live="polite">Kavita connection has not been checked.</span></div>
-                <div class="toggle-row" style="margin-top:14px"><input id="kavitaRescanOnChanges" type="checkbox" onchange="saveKavitaRescanPreference()"><div><label for="kavitaRescanOnChanges">Request a Kavita series rescan after library changes</label><div class="field-help">Optional. Requests are grouped per manga after successful changes without requiring another pipeline or full QC run.</div></div></div>
+                <div class="toggle-row" style="margin-top:14px"><input id="kavitaRescanOnChanges" type="checkbox" onchange="saveKavitaRescanPreference()"><div><label for="kavitaRescanOnChanges">Request Kavita scans after library changes</label><div class="field-help">Request scans after successful changes. Chapter imports can be grouped by Kavita library.</div></div></div>
                 <div class="settings-grid" style="margin-top:10px" id="kavitaRescanCategories">
                     <div class="field"><div class="toggle-row"><input id="kavitaRescanEdits" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanEdits')"><div><label for="kavitaRescanEdits">Chapter edits</label><div class="field-help">Page changes, renames, metadata edits, conversions, and replacements.</div></div></div></div>
                     <div class="field"><div class="toggle-row"><input id="kavitaRescanCovers" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanCovers')"><div><label for="kavitaRescanCovers">Cover changes</label><div class="field-help">Generated, applied, removed, or replaced covers.</div></div></div></div>
-                    <div class="field"><div class="toggle-row"><input id="kavitaRescanImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanImports')"><div><label for="kavitaRescanImports">Chapter imports</label><div class="field-help">Request a series scan after an imported chapter is added to the library. Useful when Kavita's folder watching is disabled.</div></div></div></div>
+                    <div class="field"><div class="toggle-row"><input id="kavitaRescanImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanImports')"><div><label for="kavitaRescanImports">Chapter imports</label><div class="field-help">Scan new chapter imports in Kavita. Useful when Kavita's folder watching is disabled.</div></div></div></div>
                 </div>
+                <div class="toggle-row" style="margin-top:10px"><input id="kavitaRescanUseLibraryForImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanUseLibraryForImports')"><div><label for="kavitaRescanUseLibraryForImports">Use one Kavita library scan for larger chapter-import batches</label><div class="field-help">Off by default. Groups imported manga in the same Kavita library; edits and cover changes still request forced series scans.</div></div></div>
+                <div class="field" style="margin-top:10px"><label for="kavitaRescanLibraryThreshold">Imported series before using a library scan</label><input id="kavitaRescanLibraryThreshold" type="number" min="3" max="250" step="1" onchange="saveKavitaRescanPreference('kavitaRescanLibraryThreshold')"><div class="field-help">Default: 4 series in one Kavita library. This setting applies only when the batch option is enabled.</div></div>
                 <div id="kavitaRescanStatus" class="field-help" aria-live="polite"></div>
             </div>
 
@@ -1618,7 +1697,7 @@
         </section>
     </main>
     <footer class="app-version-footer" aria-label="Installed PanelKeeper version">
-        PanelKeeper · Version <span id="appVersion" aria-live="polite">Checking…</span>
+        PanelKeeper · Version <button id="appVersion" class="version-check" type="button" title="Check GitHub for a newer release" aria-label="Check for PanelKeeper updates">Checking…</button><a id="updateAvailable" class="update-available" href="https://github.com/KenWeTech/PanelKeeper/releases" target="_blank" rel="noopener noreferrer" hidden>Update Available</a><span id="versionCheckResult" class="version-check-result" role="status" aria-live="polite" hidden></span>
     </footer>
 
     <button id="backToTop" class="back-to-top" type="button" title="Back to top" aria-label="Back to top">↑</button>
@@ -1644,14 +1723,14 @@
 
     <div id="studioBlacklistModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="studioBlacklistHeading">
         <div class="modal-content studio-blacklist-modal-content">
-            <div class="studio-blacklist-header"><div><h2 id="studioBlacklistHeading">Image Blacklist</h2><div id="studioBlacklistSummary" class="muted">Loading images…</div></div><div class="toolbar"><button type="button" class="secondary small-button" onclick="loadStudioBlacklist()">Refresh</button><button type="button" class="secondary small-button" onclick="closeStudioBlacklist()">Close</button></div></div>
+            <div class="studio-blacklist-header"><h2 id="studioBlacklistHeading">Image Blacklist</h2><div class="studio-blacklist-header-actions"><button type="button" class="secondary small-button" onclick="loadStudioBlacklist()">Refresh</button><button type="button" class="secondary small-button" onclick="closeStudioBlacklist()">Close</button></div><div id="studioBlacklistSummary" class="muted studio-blacklist-summary">Loading images…</div></div>
             <div id="studioBlacklistGrid" class="studio-blacklist-grid"><div class="empty">No blacklisted images yet.</div></div>
         </div>
     </div>
 
     <div id="studioWhitelistModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="studioWhitelistHeading">
         <div class="modal-content studio-blacklist-modal-content">
-            <div class="studio-blacklist-header"><div><h2 id="studioWhitelistHeading">Image Whitelist</h2><div id="studioWhitelistSummary" class="muted">Loading images…</div></div><div class="toolbar"><button type="button" class="secondary small-button" onclick="loadStudioWhitelist()">Refresh</button><button type="button" class="secondary small-button" onclick="closeStudioWhitelist()">Close</button></div></div>
+            <div class="studio-blacklist-header"><h2 id="studioWhitelistHeading">Image Whitelist</h2><div class="studio-blacklist-header-actions"><button type="button" class="secondary small-button" onclick="loadStudioWhitelist()">Refresh</button><button type="button" class="secondary small-button" onclick="closeStudioWhitelist()">Close</button></div><div id="studioWhitelistSummary" class="muted studio-blacklist-summary">Loading images…</div></div>
             <p class="field-help">Approved exact-image matches no longer trigger duplicate-page findings, even in other CBZs. Blank, broken and unsupported-image checks still apply. This never modifies archives and does not replace Mark Fine.</p>
             <p class="muted" style="margin:8px 0">Approvals stop matching duplicate findings; they never remove pages. Exact hashes and conservative visual matches (such as recompressed JPEG/PNG/WebP) are supported. Mark Fine remains separate.</p>
             <div id="studioWhitelistGrid" class="studio-blacklist-grid"><div class="empty">No whitelisted images yet.</div></div>
@@ -1792,6 +1871,7 @@
         let selectedLibrarySeries = '';
         let libraryChapterPage = 0;
         const selectedLibraryStudioPaths = new Set();
+        const libraryChapterDrafts = new Map();
         const selectedStudioQueueIds = new Set();
         let studioQueuePage = 0;
         let studioQueueRows = [];
@@ -1969,7 +2049,7 @@
                 if (target === 'library') loadLibraryCatalog();
                 if (target === 'covers') loadCoverSeries();
                 if (target === 'comicinfo') loadComicInfoTab();
-
+                if (target === 'studio') loadStudioQueue();
                 if (target === 'history') loadHistory();
                 if (target === 'settings') { loadSettings(); loadAppVersion(); }
             }
@@ -2632,7 +2712,7 @@
                 ['Blacklisted', 'blacklisted', /Blacklisted images\s*\((\d+)\)/i],
                 ['Duplicate', 'duplicate', /(?:Duplicate|Repeated image) pages\s*\((\d+)\)/i],
                 ['Blank', 'blank', /(?:Verified blank|Blank white\/black\/transparent) pages\s*\((\d+)\)/i],
-                ['Not verified', 'unverified', /Pages not safely inspectable\s*\((\d+)\)/i]
+                ['Not verified · Reviewable', 'unverified', /Pages not safely inspectable\s*\((\d+)\)/i]
             ];
             const damagedRatio = reason.match(/Severely damaged chapter:\s*(\d+)\s+of\s+(\d+)\s+pages are broken/i);
             const tags = patterns.flatMap(([label, kind, regex]) => {
@@ -2641,6 +2721,24 @@
                 if (kind === 'broken' && damagedRatio && Number(damagedRatio[1]) === Number(damagedRatio[2]) && Number(damagedRatio[2]) > 0) count = 'All';
                 return count === 'All' || count > 0 ? [`<span class="tag ${kind === 'broken' ? 'bad' : 'warn'}">${label}: ${count === 'All' ? 'ALL' : count}</span>`] : [];
             });
+
+            const tones = [
+                ['White', /White blank pages\s*\((\d+)\)/i, 'good'],
+                ['Transparent', /Transparent blank pages\s*\((\d+)\)/i, 'good'],
+                ['Black · Review', /Solid-black blank pages\s*\((\d+)\)/i, 'warn'],
+                ['Colored · Review', /Other solid-color blank pages\s*\((\d+)\)/i, 'warn']
+            ];
+            let matchedTone = false;
+            for (const [label, regex, variant] of tones) {
+                const match = reason.match(regex);
+                if (match) {
+                    matchedTone = true;
+                    tags.push(`<span class="tag ${variant}">${label}: ${Number(match[1])}</span>`);
+                }
+            }
+            if (!matchedTone && /Verified blank pages\s*\(/i.test(reason)) {
+                tags.push('<span class="tag warn" title="Older finding: inspect affected pages or recheck to identify the blank color.">Blank color unrecorded</span>');
+            }
             return tags.length ? ` <span class="attention-image-tags">${tags.join(' ')}</span>` : '';
         }
 
@@ -2676,7 +2774,7 @@
                             <div class="work-meta">Last checked ${escapeHTML(prettyTimestamp(item.updated_at))}${!item.exists ? ' · File no longer exists at this path' : ''}</div>
                             </div>
                         </div>
-                        <div class="work-actions">${item.kind === 'loose_chapter' ? `<button class="good small-button" ${!item.exists ? 'disabled' : ''} onclick="startLooseChapterProcessing(false, ${item.id})">Process Chapter</button>` : ''}${item.kind === 'loose_chapter' ? '' : `<button class="secondary small-button" ${!item.exists || !item.basename?.toLowerCase().endsWith('.cbz') ? 'disabled' : ''} onclick="openArchiveEditor('issue', ${item.id})">${['blacklisted_image_pages','broken_image_page','unverified_image_pages','duplicate_image_pages','blank_image_pages','unsupported_image_format'].includes(item.kind) ? 'Inspect Affected Pages' : 'View / Edit Pages'}</button>`}${item.kind === 'unsupported_image_format' && /jxl/i.test(item.reason || '') && item.exists ? `<button class="good small-button" onclick="startJxlConversion(false, ${item.id})">Convert JXL</button>` : ''}${item.exists && (['blacklisted_image_pages','duplicate_image_pages','blank_image_pages'].includes(item.kind) || /Image findings:[^.]*\b(?:blacklisted|duplicate|blank)\b/i.test(item.reason || '')) ? `<button class="good small-button" onclick="cleanAttentionPages(${item.id})">Remove Pages</button>` : ''}<button class="secondary small-button" onclick="recheckIssue(${item.id})">Recheck</button><button class="ghost small-button" onclick="ignoreIssue(${item.id})">Dismiss Record</button>${item.kind === 'loose_chapter' ? '' : `<button class="danger small-button" ${!item.exists ? 'disabled' : ''} onclick="deleteIssueFile(${item.id})">Move to Recovery</button>`}</div>
+                        <div class="work-actions">${item.kind === 'loose_chapter' ? `<button class="good small-button" ${!item.exists ? 'disabled' : ''} onclick="startLooseChapterProcessing(false, ${item.id})">Process Chapter</button>` : ''}${item.kind === 'loose_chapter' ? '' : `<button class="secondary small-button" ${!item.exists || !item.basename?.toLowerCase().endsWith('.cbz') ? 'disabled' : ''} onclick="openArchiveEditor('issue', ${item.id})">${['blacklisted_image_pages','broken_image_page','unverified_image_pages','duplicate_image_pages','blank_image_pages','unsupported_image_format'].includes(item.kind) ? 'Inspect Affected Pages' : 'View / Edit Pages'}</button><button class="secondary small-button" ${!item.exists || !item.basename?.toLowerCase().endsWith('.cbz') ? 'disabled' : ''} onclick="addStudioQueueFromSource('issue', ${item.id})">Send to Studio</button>`}${item.kind === 'unsupported_image_format' && /jxl/i.test(item.reason || '') && item.exists ? `<button class="good small-button" onclick="startJxlConversion(false, ${item.id})">Convert JXL</button>` : ''}${item.exists && (['blacklisted_image_pages','duplicate_image_pages','blank_image_pages'].includes(item.kind) || /Image findings:[^.]*\b(?:blacklisted|duplicate|blank)\b/i.test(item.reason || '')) ? `<button class="good small-button" onclick="cleanAttentionPages(${item.id})">Remove Pages</button>` : ''}<button class="secondary small-button" onclick="recheckIssue(${item.id})">Recheck</button><button class="ghost small-button" onclick="ignoreIssue(${item.id})">Dismiss Record</button>${item.kind === 'loose_chapter' ? '' : `<button class="danger small-button" ${!item.exists ? 'disabled' : ''} onclick="deleteIssueFile(${item.id})">Move to Recovery</button>`}</div>
                     </article>`).join('') : '<div class="empty">No files are waiting for attention. Unmatched folders remain available in Series Mapper until you map them.</div>';
                 $('issueSelectPage').checked = currentIssueRows.length > 0 && (issueAllFiltered || currentIssueRows.every(item => selectedIssueIds.has(item.id)));
                 $('issueAllFiltered').checked = issueAllFiltered;
@@ -3219,20 +3317,31 @@
             return `/api/${archiveEditorCollection()}/${state.id}/pages/${entryIndex}`;
         }
 
-        function openArchivePageZoom(entryIndex) {
-            const state=archiveEditorState;
-            if (!state || !$('archiveEditorModal').classList.contains('open')) return;
-            const page=state.pages.find(entry=>Number(entry.entryIndex)===Number(entryIndex));
-            if (!page?.previewable) return;
+        let archiveZoomReturnFocus=null;
+        function openArchivePageZoomUrl(url,name='Chapter page',opener=null) {
             const overlay=$('archivePageZoom');
-            $('archiveZoomImage').src=archiveEditorImageUrl(page.entryIndex,state);
-            $('archiveZoomImage').alt=page.name||'Chapter page';
-            $('archiveZoomName').textContent=page.name||'Chapter page';
+            archiveZoomReturnFocus=opener||document.activeElement;
+            $('archiveZoomImage').src=url;
+            $('archiveZoomImage').alt=name;
+            $('archiveZoomName').textContent=name;
             overlay.classList.add('open');overlay.classList.remove('zoom-original');
             overlay.setAttribute('aria-hidden','false');
             $('archiveZoomScale').textContent='Actual Size';
             $('archiveZoomScroll').scrollTop=0;$('archiveZoomScroll').scrollLeft=0;
             overlay.querySelector('.archive-zoom-header button:last-child')?.focus();
+        }
+        function openArchivePageZoom(entryIndex) {
+            const state=archiveEditorState;
+            if (!state || !$('archiveEditorModal').classList.contains('open')) return;
+            const page=state.pages.find(entry=>Number(entry.entryIndex)===Number(entryIndex));
+            if (!page?.previewable) return;
+            openArchivePageZoomUrl(archiveEditorImageUrl(page.entryIndex,state),page.name||'Chapter page');
+        }
+        function openStudioMergeDraftPage(index,opener) {
+            const page=studioMergeDraft?.pages[index];
+            if (!page?.previewable) return;
+            const url=`/api/studio/queue/${Number(page.sourceId)}/pages/${Number(page.entryIndex)}`;
+            openArchivePageZoomUrl(url,`${page.filename} · ${page.name}`,opener);
         }
         function toggleArchivePageZoomScale() {
             const overlay=$('archivePageZoom');
@@ -3246,7 +3355,9 @@
             if (!overlay.classList.contains('open')) return;
             overlay.classList.remove('open','zoom-original');overlay.setAttribute('aria-hidden','true');
             $('archiveZoomImage').removeAttribute('src');
-            $('archiveEditorModal').querySelector('.archive-editor-header-actions button:last-child')?.focus();
+            if (archiveZoomReturnFocus?.isConnected) archiveZoomReturnFocus.focus();
+            else if($('archiveEditorModal').classList.contains('open')) $('archiveEditorModal').querySelector('.archive-editor-header-actions button:last-child')?.focus();
+            archiveZoomReturnFocus=null;
         }
         function archiveEditorDeleteUrl(entryIndex, state = archiveEditorState) {
             const session = `editSession=${encodeURIComponent(state.editSession || '')}`;
@@ -3255,6 +3366,7 @@
         }
 
         function archiveEditorTitle(state = archiveEditorState) {
+            if (state.readOnly && state.studio) return 'Studio · Read-only Chapter Inspection';
             if (state.kind === 'issue') return 'Attention · Chapter Page Review';
             if (state.kind === 'qc') return 'QC Scanner · Inspect Chapter Pages';
             if (state.kind === 'recovery') return 'Recovery · Chapter Page Review';
@@ -3265,6 +3377,8 @@
             if (!['issue', 'recovery', 'library', 'qc'].includes(kind)) return;
             archiveEditorState = {
                 kind,
+                readOnly: options.readOnly === true,
+                studio: options.studio === true,
                 id: ['library','qc'].includes(kind) ? String(id || '') : Number(id),
                 filePath: ['library','qc'].includes(kind) ? String(id || '') : '',
                 pages: [],
@@ -3282,7 +3396,7 @@
             document.body.style.overflow = 'hidden';
             $('archiveEditorTitle').textContent = archiveEditorTitle();
             $('archiveEditorMeta').textContent = 'Loading archive page list…';
-            $('archiveEditorHelp').textContent = kind === 'qc' ? `Read-only QC inspection · ${(options.issues || []).map(friendlyIssue).join(' · ') || 'Current chapter pages'}` : kind === 'recovery'
+            $('archiveEditorHelp').textContent = options.readOnly ? 'Studio · Read-only inspection. This viewer cannot move, delete, reorder, or save pages in the original CBZ. Use Merge Preview to arrange a temporary draft.' : kind === 'qc' ? `Read-only QC inspection · ${(options.issues || []).map(friendlyIssue).join(' · ') || 'Current chapter pages'}` : kind === 'recovery'
                 ? 'Recovery is read-only. Preview pages here, or restore the CBZ to edit it elsewhere.'
                 : kind === 'library'
                     ? 'You are editing this live library chapter. Page deletion and reordering change the manga file itself. The PanelKeeper-managed cover is protected.'
@@ -3319,12 +3433,12 @@
             state.issueReason = data.issueReason || '';
             state.pageFindings = [];
             state.removalChoices.clear();
-            state.findingsStatus = ['qc','issue'].includes(state.kind) ? 'loading' : '';
+            state.findingsStatus = !state.readOnly && ['qc','issue'].includes(state.kind) ? 'loading' : '';
             state.visibleCount = Math.min(state.pages.length, Math.max(archiveEditorBatchSize, state.visibleCount || archiveEditorBatchSize));
             state.dirty = false;
             state.busy = false;
             renderArchiveEditor();
-            if (state.kind === 'qc') { state.findingsStatus = 'loading'; loadAttentionPageFindings(state); }
+            if (!state.readOnly && state.kind === 'qc') { state.findingsStatus = 'loading'; loadAttentionPageFindings(state); }
             else if (state.findingsStatus === 'loading') loadAttentionPageFindings(state);
         }
 
@@ -3455,21 +3569,22 @@
                 const hasBroken = pageFindings.some(finding => ['broken','unverified'].includes(finding.type));
                 const matches = referencedBy.get(Number(page.entryIndex)) || [];
                 return `
-                <article class="archive-page-card${page.managedCover ? ' managed-cover' : ''}${pageFindings.length ? ' page-has-finding' : ''}${hasBroken ? ' page-has-broken' : ''}${matches.length ? ' page-is-duplicate-source' : ''}" data-page-index="${index}" data-entry-index="${Number(page.entryIndex)}" ${page.managedCover || ['recovery','qc'].includes(state.kind) ? '' : 'draggable="true"'}>
+                <article class="archive-page-card${page.managedCover ? ' managed-cover' : ''}${pageFindings.length ? ' page-has-finding' : ''}${hasBroken ? ' page-has-broken' : ''}${matches.length ? ' page-is-duplicate-source' : ''}" data-page-index="${index}" data-entry-index="${Number(page.entryIndex)}" ${state.readOnly || page.managedCover || ['recovery','qc'].includes(state.kind) ? '' : 'draggable="true"'}>
                     <div class="archive-page-heading"><strong>Page ${index + 1}</strong>${page.managedCover ? '<span class="tag warn">Managed cover · pinned</span>' : `<span class="work-meta">${formatBytes(page.size)}</span>`}</div>
                     ${page.previewable ? `<button class="archive-page-image-wrap" type="button" onclick="openArchivePageZoom(${Number(page.entryIndex)})" title="Enlarge this page inside PanelKeeper"><img class="archive-page-image" loading="lazy" decoding="async" src="${archiveEditorImageUrl(page.entryIndex, state)}" alt="${escapeHTML(page.name)}"></button>` : `<div class="compare-loading">Preview unavailable for ${escapeHTML((page.extension || '').toUpperCase())} page. The file is still inside the CBZ and can be removed below.</div>`}
                     <div class="archive-page-name" title="${escapeHTML(page.name)}">${escapeHTML(page.name)}${page.unsupportedFormat ? ' <span class="tag bad">Unsupported format</span>' : ''}${page.extension === '.jxl' ? ' <span class="tag warn">Kavita requires conversion</span>' : ''}</div>
-                    ${(state.kind === 'issue' && (pageFindings.some(f => ['blank','duplicate'].includes(f.type) || (f.type === 'blacklisted' && f.removable)) || matches.length) && !page.managedCover) ? `<div class="archive-page-choice"><label><input type="checkbox" class="queue-check" ${state.removalChoices.has(Number(page.entryIndex)) ? 'checked' : ''} onchange="toggleAttentionRemovalPage(${Number(page.entryIndex)}, this.checked)"> Select this page for removal</label></div>` : ''}
+                    ${(!state.readOnly && state.kind === 'issue' && (pageFindings.some(f => ['blank','duplicate'].includes(f.type) || (f.type === 'blacklisted' && f.removable)) || matches.length) && !page.managedCover) ? `<div class="archive-page-choice"><label><input type="checkbox" class="queue-check" ${state.removalChoices.has(Number(page.entryIndex)) ? 'checked' : ''} onchange="toggleAttentionRemovalPage(${Number(page.entryIndex)}, this.checked)"> Select this page for removal</label></div>` : ''}
                     ${matches.length ? `<div class="archive-page-finding source"><strong>Matching earlier page</strong> · This page matches duplicate ${matches.map(n => `page ${n}`).join(', ')}. The duplicate page is flagged separately. ${matches.map(n => `<button class="secondary small-button" onclick="jumpToArchiveFinding(${Number(state.pages[n - 1].entryIndex)})">Go to page ${n}</button>`).join(' ')}</div>` : ''}
-                    ${pageFindings.map(finding => `<div class="archive-page-finding ${['broken','unverified'].includes(finding.type) ? 'bad' : ''}"><strong>${escapeHTML(finding.label)}</strong> · ${escapeHTML(finding.detail)}${finding.type === 'duplicate' && finding.relatedEntryIndex != null ? ` <button class="secondary small-button" onclick="jumpToArchiveFinding(${Number(finding.relatedEntryIndex)})">View matching page ${finding.relatedPageNumber || (state.pages.findIndex(p => Number(p.entryIndex) === Number(finding.relatedEntryIndex)) + 1)}</button>` : ''}${state.kind === 'qc' ? '' : finding.reviewRequired ? (finding.removable ? ' · Select to confirm removal' : ' · Review only') : finding.removable ? ' · Verified removal candidate' : ' · Review before removal'}${state.kind === 'issue' && ['blank','duplicate','broken','unverified'].includes(finding.type) ? ` <button class="ghost small-button" onclick="markAttentionFindingFine(${Number(finding.entryIndex)}, '${finding.type}')">Mark Fine</button>` : ''}</div>`).join('')}
-                    ${!page.managedCover && page.previewable ? `<div class="archive-page-actions"><button class="secondary small-button" type="button" onclick="blacklistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy ? 'disabled':''}>Add to Blacklist</button><button class="secondary small-button" type="button" onclick="whitelistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy ? 'disabled':''}>Add to Whitelist</button></div>` : ''}
-                    ${['recovery','qc'].includes(state.kind) ? '' : page.managedCover ? '<div class="archive-page-lock">This image is controlled by the Chapter Covers rule.</div>' : `<div class="archive-page-actions"><button class="secondary small-button" onclick="moveArchivePage(${index}, -1)" ${normalPages.indexOf(page) <= 0 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} up">↑ Up</button><button class="secondary small-button" onclick="moveArchivePage(${index}, 1)" ${normalPages.indexOf(page) === normalPages.length - 1 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} down">↓ Down</button><button class="danger small-button" onclick="deleteArchiveEditorPage(${index})" ${state.busy || state.dirty || normalPages.length <= 1 ? 'disabled' : ''}>Delete Page</button></div>`}
+                    ${pageFindings.map(finding => `<div class="archive-page-finding ${['broken','unverified'].includes(finding.type) ? 'bad' : ''}"><strong>${escapeHTML(finding.label)}</strong> · ${escapeHTML(finding.detail)}${finding.type === 'duplicate' && finding.relatedEntryIndex != null ? ` <button class="secondary small-button" onclick="jumpToArchiveFinding(${Number(finding.relatedEntryIndex)})">View matching page ${finding.relatedPageNumber || (state.pages.findIndex(p => Number(p.entryIndex) === Number(finding.relatedEntryIndex)) + 1)}</button>` : ''}${state.kind === 'qc' || state.readOnly ? '' : finding.reviewRequired ? (finding.removable ? ' · Select to confirm removal' : ' · Review only') : finding.removable ? ' · Verified removal candidate' : ' · Review before removal'}${!state.readOnly && state.kind === 'issue' && ['blank','duplicate','broken','unverified'].includes(finding.type) ? ` <button class="ghost small-button" onclick="markAttentionFindingFine(${Number(finding.entryIndex)}, '${finding.type}')">Mark Fine</button>` : ''}</div>`).join('')}
+                    ${!state.readOnly && !page.managedCover && page.previewable ? `<div class="archive-page-actions"><button class="secondary small-button" type="button" onclick="blacklistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy ? 'disabled':''}>Add to Blacklist</button><button class="secondary small-button" type="button" onclick="whitelistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy ? 'disabled':''}>Add to Whitelist</button></div>` : ''}
+                    ${state.readOnly || ['recovery','qc'].includes(state.kind) ? '' : page.managedCover ? '<div class="archive-page-lock">This image is controlled by the Chapter Covers rule.</div>' : `<div class="archive-page-actions"><button class="secondary small-button" onclick="moveArchivePage(${index}, -1)" ${normalPages.indexOf(page) <= 0 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} up">↑ Up</button><button class="secondary small-button" onclick="moveArchivePage(${index}, 1)" ${normalPages.indexOf(page) === normalPages.length - 1 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} down">↓ Down</button><button class="danger small-button" onclick="deleteArchiveEditorPage(${index})" ${state.busy || state.dirty || normalPages.length <= 1 ? 'disabled' : ''}>Delete Page</button></div>`}
                 </article>`;
             }).join('') : '<div class="empty">No recognized image pages were found in this CBZ.</div>';
-            $('archiveEditorCount').textContent = `${state.pages.length.toLocaleString()} total images · ${normalPages.length.toLocaleString()} chapter pages${['recovery','qc'].includes(state.kind) ? ' · Read-only' : state.dirty ? ' · Page order has unsaved changes' : ' · Saved'}`;
-            $('archiveEditorStudio').hidden = true;
-            $('archiveEditorSave').disabled = ['recovery','qc'].includes(state.kind) || !state.dirty || state.busy || normalPages.length < 2;
-            $('archiveEditorSave').style.display = ['recovery','qc'].includes(state.kind) ? 'none' : '';
+            $('archiveEditorCount').textContent = `${state.pages.length.toLocaleString()} total images · ${normalPages.length.toLocaleString()} chapter pages${state.readOnly || ['recovery','qc'].includes(state.kind) ? ' · Read-only' : state.dirty ? ' · Page order has unsaved changes' : ' · Saved'}`;
+            $('archiveEditorStudio').hidden = state.readOnly || ['recovery'].includes(state.kind);
+            $('archiveEditorStudio').disabled = state.busy || state.dirty;
+            $('archiveEditorSave').disabled = state.readOnly || ['recovery','qc'].includes(state.kind) || !state.dirty || state.busy || normalPages.length < 2;
+            $('archiveEditorSave').style.display = state.readOnly || ['recovery','qc'].includes(state.kind) ? 'none' : '';
             $('archiveEditorSave').textContent = state.busy ? 'Saving…' : 'Save Page Order';
             const loadMore = state.pages.length > state.visibleCount;
             $('archiveEditorLoadMore').style.display = loadMore ? '' : 'none';
@@ -3500,7 +3615,7 @@
         }
         async function blacklistArchiveEditorPage(entryIndex) {
             const state=archiveEditorState;
-            if (!state || state.busy || state.dirty) {await notifyDialog('Save or discard page order changes before blacklisting.','Studio');return;}
+            if (!state || state.readOnly || state.busy || state.dirty) {await notifyDialog('Save or discard page order changes before blacklisting.','Studio');return;}
             const added = await addPageToStudioBlacklist({kind:state.kind === 'qc' ? 'library' : state.kind,id:state.id,entryIndex});
             if (added && archiveEditorState === state && ['qc','issue'].includes(state.kind)) {
                 state.findingsStatus = 'loading';
@@ -3525,7 +3640,7 @@
         }
         async function whitelistArchiveEditorPage(entryIndex) {
             const state = archiveEditorState;
-            if (!state || state.busy || state.dirty) {
+            if (!state || state.readOnly || state.busy || state.dirty) {
                 await notifyDialog('Save or discard page order changes before whitelisting.','Studio');return;
             }
             const added=await addPageToStudioWhitelist({kind:state.kind === 'qc' ? 'library' : state.kind,id:state.id,entryIndex});
@@ -3627,16 +3742,22 @@
                 }
                 studioQueueNotice(`${added} added to Studio${existing ? ` · ${existing} already queued` : ''}${failed ? ` · ${failed} failed: ${errors[0]||'Unavailable'}`:''}`);
                 if ($('studio').classList.contains('active')) await loadStudioQueue();
-                return true;
-            }catch(error){ studioQueueNotice(`Studio queue: ${error.message}`); return false; }
+                else if(added || existing) await notifyDialog(`${added} chapter(s) added to Studio${existing ? `; ${existing} already queued` : ''}${failed ? `; ${failed} failed` : ''}.`, 'Studio Queue');
+                return added+existing>0 && failed===0;
+            }catch(error){ studioQueueNotice(`Studio queue: ${error.message}`); if(!$('studio').classList.contains('active')) await notifyDialog(error.message,'Studio Queue'); return false; }
         }
         function addStudioQueueFromSource(kind,id) {return sendStudioItems([{kind,id}]);}
         function selectLibraryStudioFile(filePath,checked) {
-            if(checked) selectedLibraryStudioPaths.add(filePath); else selectedLibraryStudioPaths.delete(filePath);
+            if(checked) {
+                selectedLibraryStudioPaths.add(filePath);
+                const input=[...document.querySelectorAll('#libraryChapterList .library-chapter-label-input')].find(el=>el.dataset.labelPath===filePath);
+                if(input) libraryChapterDrafts.set(filePath,{chapter:input.value,original:input.dataset.originalChapter,series:selectedLibrarySeries});
+            } else selectedLibraryStudioPaths.delete(filePath);
             updateLibraryStudioSelectionCount();
         }
         function updateLibraryStudioSelectionCount() {
             if ($('libraryStudioSelectedCount')) $('libraryStudioSelectedCount').textContent=String(selectedLibraryStudioPaths.size);
+            if ($('libraryRenameSelectedCount')) $('libraryRenameSelectedCount').textContent=String(selectedLibraryStudioPaths.size);
         }
         function selectLibraryStudioShown(checked) {
             document.querySelectorAll('#libraryChapterList .library-studio-check').forEach(input=>{
@@ -3659,6 +3780,101 @@
             const id=state.kind==='qc' ? state.filePath : state.id;
             await addStudioQueueFromSource(state.kind,id);
         }
+        let studioMergeDraft = null;
+        let studioMergeDraftLoaded=false;
+        let studioDraftRevision=0;
+        let studioDraftSaveInFlight=Promise.resolve();
+
+        function persistStudioMergeDraft() {
+            const draft=studioMergeDraft;
+            if(!draft)return;
+            studioDraftRevision=Math.max(Date.now(),studioDraftRevision+1);
+            const payload={ids:draft.ids,pages:draft.pages.map(p=>[
+                p.sourceId,p.entryIndex,Boolean(p.included)?1:0
+            ]),page:draft.page,revision:studioDraftRevision};
+
+            studioDraftSaveInFlight=fetch('/api/studio/merge-draft',{method:'POST',credentials:'same-origin',
+                headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),keepalive:true})
+                .then(async response=>{if(!response.ok){const result=await response.json().catch(()=>({}));throw new Error(result.error||'Could not save merge draft.');}})
+                .catch(error=>studioQueueNotice(`Studio draft not saved: ${error.message}`));
+        }
+        async function restoreStudioMergeDraft({refresh=false}={}) {
+            if(!refresh && studioMergeDraft)return;
+            try {
+                const result=await api('/api/studio/merge-draft');
+                if(result.draft){
+                    studioMergeDraft={...result.draft,original:(result.draft.original||result.draft.pages).map(p=>({...p}))};
+                    selectedStudioQueueIds.clear();
+                    for(const id of studioMergeDraft.ids)selectedStudioQueueIds.add(id);
+                    document.querySelectorAll('#studioQueueList input[type="checkbox"]').forEach(input=>{
+                        const row=input.closest('[data-studio-item]');
+                        if(row)input.checked=selectedStudioQueueIds.has(Number(row.dataset.studioItem));
+                    });
+                    renderStudioMergeDraft();
+                }else if(result.warning){studioQueueNotice(result.warning);}
+                else if(refresh && !studioMergeDraft){$('studioMergePreview').hidden=true;}
+            }catch(error){studioQueueNotice(`Could not restore Studio draft: ${error.message}`);}
+        }
+        function renderStudioMergeDraft() {
+            const draft=studioMergeDraft, target=$('studioMergePreview');
+            if(!draft) {target.hidden=true;target.replaceChildren();return;}
+            target.hidden=false;
+            const included=draft.pages.filter(page=>page.included).length;
+            const pagesPerView=36, pageTotal=Math.max(1,Math.ceil(draft.pages.length/pagesPerView));
+            draft.page=Math.min(draft.page,pageTotal-1);
+            const start=draft.page*pagesPerView;
+            target.innerHTML=`<h3>${escapeHTML(draft.series)} · Merge draft</h3>
+                <p class="field-help">Preview only — changes below affect this temporary draft, not any original CBZ. Page order is across the selected chapter sources. No merge file is written.</p>
+                <div class="studio-merge-draft-toolbar"><strong>${included.toLocaleString()} included / ${draft.pages.length.toLocaleString()} total pages</strong>
+                    <div class="toolbar"><button type="button" class="secondary small-button" onclick="resetStudioMergeDraft()">Reset draft</button>
+                    <button type="button" class="secondary small-button" onclick="changeStudioMergeDraftPage(-1)" ${draft.page===0?'disabled':''}>Previous</button>
+                    <span class="muted">${draft.page+1} / ${pageTotal}</span><button type="button" class="secondary small-button" onclick="changeStudioMergeDraftPage(1)" ${draft.page>=pageTotal-1?'disabled':''}>Next</button></div></div>
+                <div class="studio-merge-draft-grid">${draft.pages.slice(start,start+pagesPerView).map((page,local)=>{
+                    const index=start+local;
+                    const url=`/api/studio/queue/${Number(page.sourceId)}/pages/${Number(page.entryIndex)}`;
+                    return `<article class="studio-merge-draft-page ${page.included?'':'is-excluded'}">
+                        <strong>Draft page ${index+1}</strong><div class="work-meta">${escapeHTML(page.filename)} · ${escapeHTML(page.name)}</div>
+                        ${page.previewable ? `<button type="button" class="studio-draft-zoom" onclick="openStudioMergeDraftPage(${index},this)" aria-label="Expand ${escapeHTML(page.name)}"><img loading="lazy" decoding="async" src="${url}" alt="${escapeHTML(page.name)}"></button>` : `<div class="empty">Preview unavailable for ${escapeHTML(page.name)}</div>`}
+                        <label class="work-meta"><input type="checkbox" ${page.included?'checked':''} onchange="setStudioMergePageIncluded(${index},this.checked)"> Include in draft</label>
+                        <div class="toolbar"><button class="secondary small-button" type="button" onclick="moveStudioMergeDraftPage(${index},-1)" ${index===0?'disabled':''}>↑ Up</button>
+                        <button class="secondary small-button" type="button" onclick="moveStudioMergeDraftPage(${index},1)" ${index>=draft.pages.length-1?'disabled':''}>↓ Down</button></div></article>`;
+                }).join('')}</div>`;
+        }
+        function setStudioMergePageIncluded(index,included) {
+            if(!studioMergeDraft?.pages[index])return;
+            studioMergeDraft.pages[index].included=Boolean(included);renderStudioMergeDraft();persistStudioMergeDraft();
+        }
+        function moveStudioMergeDraftPage(index,direction) {
+            if(!studioMergeDraft)return;
+            const pages=studioMergeDraft.pages, next=index+Number(direction);
+            if(index<0 || index>=pages.length || next<0 || next>=pages.length)return;
+            [pages[index],pages[next]]=[pages[next],pages[index]];
+            studioMergeDraft.page=Math.floor(next/36);renderStudioMergeDraft();persistStudioMergeDraft();
+        }
+        function changeStudioMergeDraftPage(direction) {
+            if(!studioMergeDraft)return;
+            const last=Math.ceil(studioMergeDraft.pages.length/36)-1;
+            studioMergeDraft.page=Math.max(0,Math.min(last,studioMergeDraft.page+direction));renderStudioMergeDraft();persistStudioMergeDraft();
+        }
+        function resetStudioMergeDraft() {
+            if(!studioMergeDraft)return;
+            studioMergeDraft.pages=studioMergeDraft.original.map(page=>({...page}));studioMergeDraft.page=0;renderStudioMergeDraft();persistStudioMergeDraft();
+        }
+        async function previewSelectedStudioMerge() {
+            const ids=[...selectedStudioQueueIds];
+            if(ids.length<2 || ids.length>8){studioQueueNotice('Select 2–8 queued chapters from one series.');return;}
+            const target=$('studioMergePreview');
+            studioMergeDraft=null;target.hidden=false;target.textContent='Loading visual merge preview…';
+            try {
+                const plan=await postJSON('/api/studio/queue/preview',{ids});
+                const pages=plan.files.flatMap(file=>file.pages.map(page=>({
+                    sourceId:file.id,entryIndex:page.entryIndex,name:page.name,filename:file.filename,
+                    included:true,previewable: /\.(?:jpe?g|png|webp|gif|bmp|avif|jxl)$/i.test(page.name||'')
+                })));
+                studioMergeDraft={ids:[...ids],series:plan.series,pages,original:pages.map(page=>({...page})),page:0};
+                renderStudioMergeDraft();persistStudioMergeDraft();
+            }catch(error){studioMergeDraft=null;target.textContent=error.message;}
+        }
         async function loadStudioQueue() {
             try {
                 const data=await api(`/api/studio/queue?page=${studioQueuePage}&limit=100`);
@@ -3672,7 +3888,7 @@
                 $('studioQueuePrevious').disabled=studioQueuePage<=0;
                 $('studioQueueNext').disabled=studioQueuePage+1>=data.pages;
                 $('studioQueueList').innerHTML=studioQueueRows.length?studioQueueRows.map(item=>`
-                  <div class="studio-queue-row" data-studio-item="${Number(item.id)}">
+                  <div class="studio-queue-row ${item.group_id?'is-grouped':''}" data-studio-item="${Number(item.id)}">
                     <input type="checkbox" ${selectedStudioQueueIds.has(item.id)?'checked':''} onchange="toggleStudioQueueSelection(${Number(item.id)},this.checked)" aria-label="Select queued ${escapeHTML(item.filename)}">
                     <div><div class="work-title">${escapeHTML(item.filename)} ${item.group_id?`<span class="tag">Group ${Number(item.group_id)}</span>`:''} ${!item.exists?'<span class="tag bad">Missing</span>':item.changed?'<span class="tag warn">Changed since queued</span>':''}</div>
                        <div class="work-meta">${escapeHTML(item.series||'Unassigned series')} · Queued ${escapeHTML(prettyTimestamp(item.queued_at))}</div>
@@ -3683,12 +3899,14 @@
                         <option value="merge_split" ${item.intent==='merge_split'?'selected':''}>Merge / Split</option>
                         <option value="page_edit" ${item.intent==='page_edit'?'selected':''}>Page Editing</option>
                       </select>
+                      ${item.group_id?`<button class="secondary small-button studio-group-preview" onclick="previewStudioMergeGroup(${Number(item.group_id)})" title="Load all chapters in this group">Preview Group</button>`:''}
                       <button class="secondary small-button" onclick="inspectStudioQueuedFile(${Number(item.id)})" ${!item.exists?'disabled':''}>View Pages</button>
                       <button class="secondary small-button" onclick="moveStudioQueue(${Number(item.id)},-1)" aria-label="Move earlier">↑</button>
                       <button class="secondary small-button" onclick="moveStudioQueue(${Number(item.id)},1)" aria-label="Move later">↓</button>
                       <button class="ghost small-button" onclick="removeStudioQueue(${Number(item.id)})">Remove</button>
                     </div>
                   </div>`).join(''):'<div class="empty">No CBZs queued. Use Send to Studio in Manage Library or a page viewer.</div>';
+                if(!studioMergeDraftLoaded){studioMergeDraftLoaded=true;await restoreStudioMergeDraft();}
             } catch(error){$('studioQueueList').innerHTML=`<div class="notice bad">${escapeHTML(error.message)}</div>`;}
         }
         function toggleStudioQueueSelection(id,checked) {if(checked)selectedStudioQueueIds.add(id);else selectedStudioQueueIds.delete(id);}
@@ -3705,11 +3923,29 @@
             try {await postJSON(`/api/studio/queue/${id}/move`,{direction});await loadStudioQueue();}
             catch(error){studioQueueNotice(error.message);}
         }
+        async function previewStudioMergeGroup(groupId) {
+            const members=studioQueueRows.filter(row=>Number(row.group_id)===Number(groupId));
+            if(members.length<2){studioQueueNotice('This group spans multiple queue pages, or no longer has two chapters. Refresh the queue.');return;}
+            if(members.length>8){studioQueueNotice('Merge Preview supports 2–8 chapters. Select a smaller group.');return;}
+            selectedStudioQueueIds.clear();
+            members.forEach(row=>selectedStudioQueueIds.add(row.id));
+            document.querySelectorAll('#studioQueueList input[type="checkbox"]').forEach(input=>{
+                const row=input.closest('[data-studio-item]');
+                if(row)input.checked=selectedStudioQueueIds.has(Number(row.dataset.studioItem));
+            });
+            await previewSelectedStudioMerge();
+            $('studioMergePreview').scrollIntoView({behavior:'smooth',block:'start'});
+        }
         async function groupSelectedStudioQueue() {
             const ids=[...selectedStudioQueueIds];
             if(ids.length<2){studioQueueNotice('Select at least two queued chapters to group.');return;}
-            try {await postJSON('/api/studio/queue/group',{ids,action:'group'});selectedStudioQueueIds.clear();studioQueueNotice(`${ids.length} chapters grouped for Merge / Split.`);await loadStudioQueue();}
-            catch(error){studioQueueNotice(error.message);}
+            if(ids.length>8){studioQueueNotice('Merge Preview supports 2–8 chapters per group.');return;}
+            try {
+                const result=await postJSON('/api/studio/queue/group',{ids,action:'group'});
+                await loadStudioQueue();
+                await previewStudioMergeGroup(result.groupId);
+                studioQueueNotice(`${ids.length} chapters grouped. Merge draft opened.`);
+            }catch(error){studioQueueNotice(error.message);}
         }
         async function ungroupSelectedStudioQueue() {
             const ids=[...selectedStudioQueueIds];if(!ids.length)return;
@@ -3717,15 +3953,23 @@
             catch(error){studioQueueNotice(error.message);}
         }
         async function removeStudioQueue(id) {
-            try {await api(`/api/studio/queue/${id}`,{method:'DELETE'});selectedStudioQueueIds.delete(id);await loadStudioQueue();}
+            try {
+                await api(`/api/studio/queue/${id}`,{method:'DELETE'});
+                selectedStudioQueueIds.delete(id);
+                if(studioMergeDraft?.ids.includes(id)){
+                    studioMergeDraft=null;$('studioMergePreview').hidden=true;
+                    await api('/api/studio/merge-draft',{method:'DELETE'});
+                }
+                await loadStudioQueue();
+            }
             catch(error){studioQueueNotice(error.message);}
         }
         async function inspectStudioQueuedFile(id) {
             const item=studioQueueRows.find(row=>row.id===id);
             if(!item||!item.exists)return;
 
-            if(item.origin==='issue') await openArchiveEditor('issue',Number(item.origin_id));
-            else await openArchiveEditor('library',item.path,{series:item.series});
+            if(item.origin==='issue') await openArchiveEditor('issue',Number(item.origin_id),{readOnly:true,studio:true});
+            else await openArchiveEditor('library',item.path,{series:item.series,readOnly:true,studio:true});
         }
 
         async function loadStudioBlacklist() {
@@ -3771,7 +4015,7 @@
 
         function moveArchivePage(index, direction) {
             const state = archiveEditorState;
-            if (!state || ['recovery','qc'].includes(state.kind) || state.busy || !state.pages.length) return;
+            if (!state || state.readOnly || ['recovery','qc'].includes(state.kind) || state.busy || !state.pages.length) return;
             const normalIndices = state.pages.map((page, position) => page.managedCover ? -1 : position).filter(position => position >= 0);
             const position = normalIndices.indexOf(Number(index));
             const targetPosition = position + Number(direction);
@@ -3784,7 +4028,7 @@
 
         function archivePageDragStart(event, index) {
             const page = archiveEditorState?.pages?.[index];
-            if (!page || archiveEditorState.kind === 'recovery' || page.managedCover || archiveEditorState.busy) { event.preventDefault(); return; }
+            if (!page || archiveEditorState.readOnly || archiveEditorState.kind === 'recovery' || page.managedCover || archiveEditorState.busy) { event.preventDefault(); return; }
             archiveEditorDragIndex = Number(index);
             event.dataTransfer.effectAllowed = 'move';
             event.dataTransfer.setData('text/plain', String(index));
@@ -3795,7 +4039,7 @@
             const state = archiveEditorState;
             const fromIndex = archiveEditorDragIndex;
             archiveEditorDragIndex = null;
-            if (!state || ['recovery','qc'].includes(state.kind) || fromIndex == null || fromIndex === targetIndex) return;
+            if (!state || state.readOnly || ['recovery','qc'].includes(state.kind) || fromIndex == null || fromIndex === targetIndex) return;
             if (state.pages[fromIndex]?.managedCover || state.pages[targetIndex]?.managedCover) return;
             const normalPages = state.pages.filter(page => !page.managedCover);
             const managedPages = state.pages.filter(page => page.managedCover);
@@ -3810,7 +4054,7 @@
 
         async function saveArchivePageOrder() {
             const state = archiveEditorState;
-            if (!state || state.kind === 'recovery' || !state.dirty || state.busy) return;
+            if (!state || state.readOnly || state.kind === 'recovery' || !state.dirty || state.busy) return;
             state.busy = true;
             renderArchiveEditor();
             try {
@@ -3834,7 +4078,7 @@
         async function deleteArchiveEditorPage(index) {
             const state = archiveEditorState;
             const page = state?.pages?.[index];
-            if (!state || ['recovery','qc'].includes(state.kind) || !page || state.busy || page.managedCover) return;
+            if (!state || state.readOnly || ['recovery','qc'].includes(state.kind) || !page || state.busy || page.managedCover) return;
             if (state.dirty) {
                 await notifyDialog('Save the new page order before deleting a page. This avoids changing the wrong ZIP entry after the archive is reordered.', 'Save page order first');
                 return;
@@ -4454,14 +4698,14 @@
 
         function toggleAttentionRemovalPage(entryIndex, checked) {
             const state = archiveEditorState;
-            if (!state || state.kind !== 'issue' || state.busy) return;
+            if (!state || state.readOnly || state.kind !== 'issue' || state.busy) return;
             if (checked) state.removalChoices.add(Number(entryIndex));
             else state.removalChoices.delete(Number(entryIndex));
             renderArchiveEditor();
         }
         function selectAttentionImagePages(type) {
             const state = archiveEditorState;
-            if (!state || state.kind !== 'issue' || state.busy) return;
+            if (!state || state.readOnly || state.kind !== 'issue' || state.busy) return;
             if (type === 'clear') state.removalChoices.clear();
             else {
                 const entries = (state.pageFindings || []).filter(f => f.type === (type === 'duplicate-both' ? 'duplicate' : type) && (type !== 'blacklisted' || f.removable)).map(f => Number(f.entryIndex));
@@ -4472,7 +4716,7 @@
         }
         async function markAttentionFindingFine(entryIndex, type) {
             const state = archiveEditorState;
-            if (!state || state.kind !== 'issue' || state.busy) return;
+            if (!state || state.readOnly || state.kind !== 'issue' || state.busy) return;
             const number = state.pages.findIndex(page => Number(page.entryIndex) === Number(entryIndex)) + 1;
             if (!await confirmDialog(`Mark the ${type} finding on page ${number} as fine? The page remains in the CBZ and is ignored for this unchanged page content.`, {title:'Mark page finding fine',confirmText:'Mark Fine'})) return;
             state.busy = true;
@@ -5241,7 +5485,7 @@
                     <td><div><strong>From:</strong> ${escapeHTML(item.file)}</div><div class="work-meta path">${escapeHTML(item.path)}</div>${item.reason ? `<div class="work-meta">${escapeHTML(item.reason)}</div>` : ''}</td>
                     <td>${item.issues.includes('bad_name') || item.issues.includes('special_needs_kavita_path') ? (item.proposedName ? `<div><strong>To:</strong> ${escapeHTML(item.proposedName)}</div><div class="work-meta path">${escapeHTML(item.proposedPath || '')}</div>${item.renameCollision ? '<span class="tag bad">Target already exists · rename will not overwrite</span>' : '<span class="tag good">Rename target available</span>'}` : '<span class="tag warn">No safe chapter name could be derived</span>') : '<span class="muted">No rename proposed</span>'}</td>
                     <td><div class="issue-tags">${item.issues.map(issue => `<span class="tag ${['bad_archive', 'unsupported_image_format', 'broken_image_page', 'unverified_image_pages'].includes(issue) ? 'bad' : issue === 'has_xml' ? 'warn' : ''}">${escapeHTML(friendlyIssue(issue))}</span>`).join('')}</div></td>
-                    <td><div class="work-actions" style="justify-content:flex-start;gap:5px">
+                    <td><div class="work-actions qc-disposition-actions">
                         ${item.looseChapter ? '' : `<button class="secondary small-button" onclick="inspectQcResult(${index})">Inspect Pages</button>
                         <button class="secondary small-button" onclick="recheckQcResult(${index})" title="Recheck page issues against Studio whitelist and blacklist">Recheck Pages</button>`}
                         <button class="ghost small-button" onclick="dismissQcIssue(${index})">Not an Issue</button>
@@ -5446,13 +5690,18 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             catch (error) { checkbox.checked = !checkbox.checked; await notifyDialog(`Could not save automatic QC: ${error.message}`, 'Automatic QC'); }
         }
 
-        const automaticQcActionKeys = ['autoQCDuplicateNoReview','autoQCBlankNoReview','autoQCBlacklistNoReview','autoQCBrokenNoReview','autoQCBrokenAnyPage','autoQCBlacklistIncludeVisual','autoQCDuplicateKeepConsecutive','autoQCDuplicateRemoveNonAdjacent','autoQCDuplicateRemoveBookends','autoQCRepairNames', 'autoQCApplyGlobalIgnoresToLibrary', 'autoQCOrganizeSpecials', 'autoQCApplyComicInfo', 'autoQCResolveDuplicates', 'autoQCRouteToReview', 'autoQCRouteUnsupportedImages', 'autoQCConvertJxl', 'autoQCRemoveBlacklistedPages', 'autoQCRemoveDuplicatePages', 'autoQCRemoveBlankPages', 'autoQCProcessLooseChapters', 'autoQCLooseLibrary', 'autoQCLooseDownloads', 'autoQCRecoverAllBrokenPages', 'autoQCArchiveEmptyCbz'];
+        const automaticQcActionKeys = ['autoQCDuplicateNoReview','autoQCBlankNoReview','autoQCBlacklistNoReview','autoQCBrokenNoReview','autoQCBrokenAnyPage','autoQCBlacklistIncludeVisual','autoQCDuplicateKeepConsecutive','autoQCDuplicateRemoveNonAdjacent','autoQCDuplicateRemoveBookends','autoQCRepairNames', 'autoQCApplyGlobalIgnoresToLibrary', 'autoQCOrganizeSpecials', 'autoQCApplyComicInfo', 'autoQCResolveDuplicates', 'autoQCRouteToReview', 'autoQCHandleUnsupportedImages', 'autoQCRouteUnsupportedImages', 'autoQCRemoveSvgIco', 'autoQCConvertJxl', 'autoQCRemoveBlacklistedPages', 'autoQCRemoveDuplicatePages', 'autoQCRemoveBlankPages', 'autoQCProcessLooseChapters', 'autoQCLooseLibrary', 'autoQCLooseDownloads', 'autoQCRecoverAllBrokenPages', 'autoQCArchiveEmptyCbz'];
         function syncAutomaticQcActionControls() {
             for (const key of ['autoQCDuplicateNoReview','autoQCBlankNoReview','autoQCBlacklistNoReview','autoQCBrokenNoReview']) {
                 $(key).closest('.auto-qc-no-review').classList.toggle('enabled', $(key).checked);
             }
             $('autoQCOrganizeSpecials').disabled = !$('autoQCRepairNames').checked;
             $('autoQCApplyGlobalIgnoresToLibrary').disabled = !$('autoQCRepairNames').checked;
+            const unsupportedOn = $('autoQCHandleUnsupportedImages').checked;
+            $('autoQCUnsupportedOptions').disabled = !unsupportedOn;
+            $('autoQCUnsupportedDetails').setAttribute('aria-disabled', String(!unsupportedOn));
+            $('autoQCUnsupportedDetails').querySelector('summary').tabIndex = unsupportedOn ? 0 : -1;
+            if (!unsupportedOn) $('autoQCUnsupportedDetails').open = false;
             const looseOn = $('autoQCProcessLooseChapters').checked;
             $('autoQCLooseOptions').disabled = !looseOn;
             $('autoQCLooseDetails').setAttribute('aria-disabled', String(!looseOn));
@@ -5573,10 +5822,43 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             await toggleAutoQcAction(key);
         }
 
+        async function toggleAutoQcUnsupportedMaster() {
+            const master = $('autoQCHandleUnsupportedImages');
+            const requested = master.checked;
+            const route = $('autoQCRouteUnsupportedImages');
+            const needsDefaultRoute = requested && !route.checked && !$('autoQCRemoveSvgIco').checked;
+            if (needsDefaultRoute) route.checked = true;
+            syncAutomaticQcActionControls();
+            $('autoQCActionStatus').textContent = 'Saving unsupported-image handling…';
+            try {
+
+                if (needsDefaultRoute) await postJSON('/api/settings', {key:'autoQCRouteUnsupportedImages',value:true});
+                await postJSON('/api/settings', {key:'autoQCHandleUnsupportedImages',value:requested});
+                syncAutomaticQcActionControls();
+            } catch (error) {
+                master.checked = !requested;
+                if (needsDefaultRoute) {
+                    route.checked = false;
+                    await postJSON('/api/settings', {key:'autoQCRouteUnsupportedImages',value:false}).catch(()=>{});
+                }
+                syncAutomaticQcActionControls();
+                $('autoQCActionStatus').textContent = `Could not save: ${error.message}`;
+                await notifyDialog(`Could not save unsupported-image handling: ${error.message}`, 'Automatic QC');
+            }
+        }
+
         async function toggleAutoQcAction(key) {
             if (!automaticQcActionKeys.includes(key)) return;
             const checkbox = $(key);
             const requested = checkbox.checked;
+
+            if (!requested && ['autoQCRouteUnsupportedImages','autoQCRemoveSvgIco'].includes(key) &&
+                $('autoQCHandleUnsupportedImages').checked &&
+                !$((key==='autoQCRouteUnsupportedImages')?'autoQCRemoveSvgIco':'autoQCRouteUnsupportedImages').checked) {
+                checkbox.checked = true;
+                await notifyDialog('Select at least one unsupported-image handling option, or disable its main toggle.', 'Automatic QC');
+                return;
+            }
 
             if (!requested && (key === 'autoQCLooseLibrary' || key === 'autoQCLooseDownloads') &&
                 !$((key === 'autoQCLooseLibrary') ? 'autoQCLooseDownloads' : 'autoQCLooseLibrary').checked) {
@@ -5715,6 +5997,7 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
         }
 
         async function selectLibrarySeries(series) {
+            if(selectedLibrarySeries!==String(series || '')) {selectedLibraryStudioPaths.clear();libraryChapterDrafts.clear();updateLibraryStudioSelectionCount();}
             selectedLibrarySeries = String(series || '');
             libraryChapterPage = 0;
             $('libraryDetail').style.display = selectedLibrarySeries ? '' : 'none';
@@ -5779,10 +6062,14 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 $('libraryChapterNext').disabled = $('libraryChapterNextTop').disabled = (detail.page + 1) >= detail.pages;
                 $('libraryChapterList').innerHTML = items.length ? items.map((item, index) => `
                     <div class="library-chapter-row" data-library-chapter-index="${index}">
-                        <div><strong>${escapeHTML(item.file_name)}</strong><div class="work-meta">${escapeHTML(item.chapter_label || (item.is_special ? 'Special' : 'No safe chapter label'))} ${item.is_special ? '<span class="tag">Special</span>' : ''} ${item.duplicate ? '<span class="tag warn">Duplicate ID</span>' : ''}</div><div class="work-meta path">${escapeHTML(item.path)}</div></div>
-                        <input type="text" value="${escapeHTML(item.chapter_label || '')}" placeholder="Enter chapter label for rename" aria-label="New chapter label">
-                        <div class="library-chapter-actions"><button class="secondary small-button" type="button" data-path="${escapeHTML(item.path)}">Rename</button><button class="secondary small-button" type="button" data-view-path="${escapeHTML(item.path)}" data-view-series="${escapeHTML(detail.series)}">View / Edit Pages</button></div>
+                        <div class="library-chapter-identity"><label class="library-studio-select" title="Select chapter for bulk rename or Studio"><input type="checkbox" class="library-studio-check" data-studio-path="${escapeHTML(item.path)}" ${selectedLibraryStudioPaths.has(item.path)?'checked':''} aria-label="Select ${escapeHTML(item.file_name)}"></label><div><strong>${escapeHTML(item.file_name)}</strong><div class="work-meta">${escapeHTML(item.chapter_label || (item.is_special ? 'Special' : 'No safe chapter label'))} ${item.is_special ? '<span class="tag">Special</span>' : ''} ${item.duplicate ? '<span class="tag warn">Duplicate ID</span>' : ''}</div><div class="work-meta path">${escapeHTML(item.path)}</div></div></div>
+                        <input class="library-chapter-label-input" type="text" data-label-path="${escapeHTML(item.path)}" value="${escapeHTML(libraryChapterDrafts.get(item.path)?.chapter ?? item.chapter_label ?? '')}" data-original-chapter="${escapeHTML(item.chapter_label || '')}" placeholder="Enter chapter label for rename" aria-label="New chapter label">
+                        <div class="library-chapter-actions"><button class="secondary small-button" type="button" data-studio-queue-path="${escapeHTML(item.path)}">Send to Studio</button><button class="secondary small-button" type="button" data-path="${escapeHTML(item.path)}">Rename</button><button class="secondary small-button" type="button" data-view-path="${escapeHTML(item.path)}" data-view-series="${escapeHTML(detail.series)}">View / Edit Pages</button></div>
                     </div>`).join('') : '<div class="empty">No CBZ files found in this manga folder.</div>';
+                $('libraryChapterList').querySelectorAll('.library-studio-check').forEach(input=>input.addEventListener('change',()=>selectLibraryStudioFile(input.dataset.studioPath,input.checked)));
+                $('libraryChapterList').querySelectorAll('.library-chapter-label-input').forEach(input=>input.addEventListener('input',()=>libraryChapterDrafts.set(input.dataset.labelPath,{chapter:input.value,original:input.dataset.originalChapter,series:selectedLibrarySeries})));
+                $('libraryChapterList').querySelectorAll('button[data-studio-queue-path]').forEach(button=>button.addEventListener('click',()=>addStudioQueueFromSource('library',button.dataset.studioQueuePath)));
+                updateLibraryStudioSelectionCount();
                 $('libraryChapterList').querySelectorAll('button[data-path]').forEach(button => button.addEventListener('click', () => renameLibraryChapterFromRow(button)));
                 $('libraryChapterList').querySelectorAll('button[data-view-path]').forEach(button => button.addEventListener('click', () => openArchiveEditor('library', button.dataset.viewPath, { series: button.dataset.viewSeries || selectedLibrarySeries })));
                 renderLibrarySeriesList();
@@ -5791,6 +6078,14 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             }
         }
 
+        async function refreshLibraryCatalogView() {
+            await loadLibraryCatalog();
+            if(selectedLibrarySeries) await loadLibrarySeriesDetail(libraryChapterPage);
+        }
+        async function refreshConflictView(){await loadConflictFilters();await loadConflicts(queuePaging.conflicts.page);}
+        async function refreshAttentionView(){await loadIssueFilters();await loadIssues(queuePaging.issues.page);}
+        async function refreshRecoveryView(){await loadRecoveryFilters();await loadRecovery(queuePaging.recovery.page);}
+        async function refreshStudioView(){await studioDraftSaveInFlight;await loadStudioQueue();await restoreStudioMergeDraft({refresh:true});}
         function refreshLibrarySeriesDetail() { return loadLibrarySeriesDetail(libraryChapterPage); }
         function changeLibraryChapterPage(delta) { return loadLibrarySeriesDetail(libraryChapterPage + delta); }
         async function jumpLibraryChapterPage(position = 'bottom') {
@@ -5883,7 +6178,7 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
 
         async function renameLibraryChapterFromRow(button) {
             const row = button.closest('.library-chapter-row');
-            const input = row?.querySelector('input');
+            const input = row?.querySelector('.library-chapter-label-input');
             const chapter = input?.value.trim();
             const filePath = button.dataset.path || '';
             if (!chapter) { await notifyDialog('Enter a chapter label first.'); return; }
@@ -5893,6 +6188,30 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 await notifyDialog(result.message || 'Chapter renamed.', 'Library Manager');
                 await Promise.all([loadLibraryCatalog(), loadLibrarySeriesDetail(libraryChapterPage)]);
             } catch (error) { await notifyDialog(error.message, 'Chapter rename'); }
+        }
+
+        async function renameLibrarySelected() {
+            const selected=[...selectedLibraryStudioPaths];
+            if(!selected.length){await notifyDialog('Select chapter rows to rename.','Library Manager');return;}
+            const unavailable=selected.filter(filePath=>!libraryChapterDrafts.has(filePath) || libraryChapterDrafts.get(filePath).series!==selectedLibrarySeries);
+            if(unavailable.length){await notifyDialog('Some selected chapters no longer have valid rename labels. Clear selection and select their rows again.','Library Manager');return;}
+            const changes=selected.map(filePath=>({path:filePath,...libraryChapterDrafts.get(filePath)}))
+                .filter(item=>item.chapter.trim() && item.chapter.trim()!==item.original.trim());
+            const blank=selected.filter(filePath=>!String(libraryChapterDrafts.get(filePath).chapter||'').trim());
+            if(blank.length){await notifyDialog('Enter a chapter label for every selected chapter before renaming.','Library Manager');return;}
+            if(!changes.length){await notifyDialog('None of the selected chapter labels have changed. Edit the labels you want to rename first.','Library Manager');return;}
+            if(!await confirmDialog(`Rename ${changes.length} selected chapter(s) in "${selectedLibrarySeries}" using their entered chapter labels? Unchanged chapters are skipped. Existing destination CBZ files cannot be overwritten. Each rename may also apply the saved ComicInfo and cover rules.`,{title:'Rename selected chapters',confirmText:`Rename ${changes.length} Chapters`}))return;
+            let renamed=0;const failures=[];
+            const series=selectedLibrarySeries;
+            for(const item of changes){
+                try {
+                    await postJSON(`/api/library/series/${encodeURIComponent(series)}/rename-chapter`,{path:item.path,chapter:item.chapter.trim()});
+                    renamed++;selectedLibraryStudioPaths.delete(item.path);libraryChapterDrafts.delete(item.path);
+                } catch(error){failures.push(`${item.path.split(/[\/]/).pop()}: ${error.message}`);}
+            }
+            updateLibraryStudioSelectionCount();
+            await Promise.all([loadLibraryCatalog(),loadLibrarySeriesDetail(libraryChapterPage)]);
+            await notifyDialog(`${renamed} chapter(s) renamed.${failures.length ? ` ${failures.length} could not be renamed: ${failures.slice(0,4).join(' · ')}${failures.length>4?' · More failures omitted.':''}` : ''}`,'Library Manager');
         }
 
         function coverSeriesOptionLabel(item) {
@@ -7252,6 +7571,43 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             $('backupRetentionDays').disabled = !$('recoveryAutoExpire').checked;
         }
 
+        let versionStatusRequest = 0;
+        let versionNoticeTimer = null;
+        async function checkForReleaseUpdate(force = false) {
+            const request = ++versionStatusRequest;
+            const info = $('versionCheckResult');
+            if (versionNoticeTimer) { clearTimeout(versionNoticeTimer); versionNoticeTimer = null; }
+            info.hidden = true;
+            try {
+                const result = await api(`/api/update-check${force ? '?force=1' : ''}`);
+                if (request !== versionStatusRequest) return;
+                const badge = $('updateAvailable');
+                if (result.status === 'ok') {
+                    badge.hidden = !result.updateAvailable;
+                    if (result.updateAvailable && result.releaseUrl) {
+                        badge.href = result.releaseUrl;
+                        badge.title = `PanelKeeper ${result.latestVersion} is available on GitHub`;
+                    }
+                }
+                if (force && !result.updateAvailable) {
+                    info.textContent = result.status === 'ok' ? 'No newer release' : 'Could not check GitHub';
+                    info.hidden = false;
+                    versionNoticeTimer = setTimeout(() => { info.hidden = true; }, 3500);
+                }
+            } catch (_) {
+                if (force && request === versionStatusRequest) {
+                    info.textContent = 'Could not check GitHub';
+                    info.hidden = false;
+                    versionNoticeTimer = setTimeout(() => { info.hidden = true; }, 3500);
+                }
+            }
+        }
+        $('appVersion').addEventListener('click', () => checkForReleaseUpdate(true));
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') checkForReleaseUpdate(false);
+        });
+        setInterval(() => { if (document.visibilityState === 'visible') checkForReleaseUpdate(false); }, 6*60*60*1000);
+        checkForReleaseUpdate(false);
         async function loadAppVersion() {
             try {
                 const health = await api('/api/health');
@@ -7274,7 +7630,11 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 $('schedulerTimezone').value = settings.schedulerTimezone || 'system';
                 if (settings.cronSchedule && !settings.scheduleValid) $('settingsStatus').textContent = 'Saved schedule is invalid. Choose a preset or enter a valid custom cron expression.';
                 $('autoQcToggle').checked = String(settings.autoQC ?? 'false') === 'true';
-                for (const key of automaticQcActionKeys) $(key).checked = String(settings[key] ?? (['autoQCDuplicateNoReview','autoQCBlankNoReview','autoQCBlacklistNoReview','autoQCBrokenNoReview','autoQCBrokenAnyPage','autoQCBlacklistIncludeVisual','autoQCRemoveBlacklistedPages','autoQCRouteUnsupportedImages','autoQCConvertJxl','autoQCRemoveDuplicatePages', 'autoQCRemoveBlankPages', 'autoQCProcessLooseChapters', 'autoQCLooseDownloads','autoQCRecoverAllBrokenPages','autoQCArchiveEmptyCbz','autoQCDuplicateRemoveNonAdjacent','autoQCDuplicateRemoveBookends'].includes(key) ? 'false' : 'true')) === 'true';
+                for (const key of automaticQcActionKeys) $(key).checked = String(settings[key] ?? (['autoQCDuplicateNoReview','autoQCBlankNoReview','autoQCBlacklistNoReview','autoQCBrokenNoReview','autoQCBrokenAnyPage','autoQCBlacklistIncludeVisual','autoQCRemoveBlacklistedPages','autoQCRouteUnsupportedImages','autoQCRemoveSvgIco','autoQCConvertJxl','autoQCRemoveDuplicatePages', 'autoQCRemoveBlankPages', 'autoQCProcessLooseChapters', 'autoQCLooseDownloads','autoQCRecoverAllBrokenPages','autoQCArchiveEmptyCbz','autoQCDuplicateRemoveNonAdjacent','autoQCDuplicateRemoveBookends'].includes(key) ? 'false' : 'true')) === 'true';
+                if (settings.autoQCHandleUnsupportedImages === undefined || settings.autoQCHandleUnsupportedImages === null) {
+                    $('autoQCHandleUnsupportedImages').checked =
+                        $('autoQCRouteUnsupportedImages').checked || $('autoQCRemoveSvgIco').checked;
+                }
                 $('autoQCBlankFirst').checked = String(settings.autoQCBlankFirstOnly ?? 'false') === 'true';
                 $('autoQCBlankAll').checked = !$('autoQCBlankFirst').checked;
                 $('autoQCBrokenAll').checked = !$('autoQCBrokenAnyPage').checked;
@@ -7292,6 +7652,8 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 $('kavitaRescanImports').checked = String(settings.kavitaRescanImports ?? 'true') === 'true';
                 $('kavitaRescanEdits').checked = String(settings.kavitaRescanEdits ?? 'true') === 'true';
                 $('kavitaRescanCovers').checked = String(settings.kavitaRescanCovers ?? 'true') === 'true';
+                $('kavitaRescanUseLibraryForImports').checked = String(settings.kavitaRescanUseLibraryForImports ?? 'false') === 'true';
+                $('kavitaRescanLibraryThreshold').value = String(settings.kavitaRescanLibraryThreshold ?? '4');
                 syncKavitaRescanControls();
                 syncHistoryRetentionControls();
                 $('logRetention').value = settings.logRetention || 5000;
@@ -7358,12 +7720,14 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
         function syncKavitaRescanControls() {
             const enabled = $('kavitaRescanOnChanges').checked;
             for (const key of ['kavitaRescanImports','kavitaRescanEdits','kavitaRescanCovers']) $(key).disabled = !enabled;
+            $('kavitaRescanUseLibraryForImports').disabled = !enabled || !$('kavitaRescanImports').checked;
+            $('kavitaRescanLibraryThreshold').disabled = !enabled || !$('kavitaRescanImports').checked || !$('kavitaRescanUseLibraryForImports').checked;
         }
         async function saveKavitaRescanPreference(key = 'kavitaRescanOnChanges') {
             const status = $('kavitaRescanStatus');
             syncKavitaRescanControls();
             try {
-                await postJSON('/api/settings', { key, value: $(key).checked });
+                await postJSON('/api/settings', { key, value: key === 'kavitaRescanLibraryThreshold' ? $(key).value : $(key).checked });
                 status.textContent = 'Preference saved.';
             } catch (error) {
                 status.textContent = `Could not save: ${error.message}`;

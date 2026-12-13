@@ -198,7 +198,15 @@ function parseChapterBase(filename, seriesName = '', options = {}) {
 
     const postfixChapterLabelled = stem.match(/(?:第\s*)?(\d+(?:\.\d+)?)([a-z])?\s*(?:話|话|화|회)(?![\p{L}\p{N}])([\s\S]*)/iu);
 
-    const hyphenSubchapter = stem.match(/\b(?:chapter|chap|chp|ch|c|episode|ep|話|话|화|회|บทที่|ตอนที่|глава)\s*\.?\s*(?:#\s*)?(\d+)\s*-\s*(\d+)([a-z])?(?![a-z0-9])([\s\S]*)/i);
+    const hyphenCandidate = stem.match(/\b(?:chapter|chap|chp|ch|c|episode|ep|話|话|화|회|บทที่|ตอนที่|глава)\s*\.?\s*(?:#\s*)?(\d+)(\s*)-(\s*)(\d+)([a-z])?(?![a-z0-9])([\s\S]*)/i);
+    const hyphenTail = hyphenCandidate?.[6] || '';
+    const hyphenSubchapter = hyphenCandidate &&
+        !(hyphenCandidate[2] || hyphenCandidate[3]) && (
+            !hyphenTail.trim() ||
+            /^\s*[-–—:_]\s*\S/.test(hyphenTail) ||
+            /^\s*\(\d+\)\s*$/.test(hyphenTail) ||
+            /^\s*v\d+\s*$/i.test(hyphenTail)
+        ) ? hyphenCandidate : null;
     const labelled = [...stem.matchAll(/\b(?:chapter|chap|chp|ch|c|episode|ep|話|话|화|회|บทที่|ตอนที่|глава)\s*\.?\s*(?:#\s*)?(\d+(?:\.\d+)?)([a-z])?(?![a-z0-9])([\s\S]*)/ig)];
 
     let numberText = '';
@@ -213,9 +221,9 @@ function parseChapterBase(filename, seriesName = '', options = {}) {
         letterSuffix = String(postfixChapterLabelled[2] || '').toLowerCase();
         tail = postfixChapterLabelled[3] || '';
     } else if (hyphenSubchapter) {
-        numberText = `${hyphenSubchapter[1]}.${hyphenSubchapter[2]}`;
-        letterSuffix = String(hyphenSubchapter[3] || '').toLowerCase();
-        tail = hyphenSubchapter[4] || '';
+        numberText = `${hyphenSubchapter[1]}.${hyphenSubchapter[4]}`;
+        letterSuffix = String(hyphenSubchapter[5] || '').toLowerCase();
+        tail = hyphenSubchapter[6] || '';
     } else if (labelled.length) {
         const match = labelled[labelled.length - 1];
         numberText = match[1];

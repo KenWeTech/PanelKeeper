@@ -85,7 +85,7 @@ function missingGapMatcher(rows, volumeMode) {
 function safeText(value, max = 200) {
     return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max);
 }
-function makeWantedFeed({db, manager, now=()=>Date.now()}) {
+function makeWantedFeed({db, manager, qcDb=null, now=()=>Date.now()}) {
     let snapshot = null;
     let snapshotAt = 0;
     let snapshotRoot='';
@@ -104,6 +104,22 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
         return canonical;
     }
     const getTracked = db.prepare('SELECT * FROM missing_chapter_tracker WHERE lower(series)=lower(?) AND item_key=?');
+    const dismissedGap = db.prepare('SELECT dismissed_at FROM wanted_gap_reviews WHERE lower(series)=lower(?) AND recovery_id=?');
+    function setGapReview({series,recoveryId,dismissed}) {
+        const selected=validSeries(series);
+        const id=Number(recoveryId);
+        if(!Number.isSafeInteger(id)||id<=0||typeof dismissed!=='boolean')
+            throw new Error('Choose a valid gap warning action.');
+        const row=db.prepare(`SELECT id FROM recovery_items WHERE id=? AND lower(series)=lower(?) AND
+            status IN ('available','expired') AND (
+                recovery_kind IN ('all-broken-pages','broken-pages-any','broken-pages-no-review') OR
+                recovery_action IN ('all_broken_pages_archived','damaged_chapter_auto_archived','damaged_chapter_no_review_archived'))`).get(id,selected);
+        if(!row) throw new Error('This broken chapter Recovery record is no longer available for review.');
+        if(dismissed) db.prepare('INSERT INTO wanted_gap_reviews(series,recovery_id,dismissed_at) VALUES(?,?,?) ON CONFLICT(series,recovery_id) DO UPDATE SET dismissed_at=excluded.dismissed_at')
+            .run(selected,id,new Date(now()).toISOString());
+        else db.prepare('DELETE FROM wanted_gap_reviews WHERE lower(series)=lower(?) AND recovery_id=?').run(selected,id);
+        return {success:true};
+    }
     const put = db.prepare(`INSERT INTO missing_chapter_tracker (series,item_key,label,manual,state,note,updated_at)
         VALUES (?,?,?,?,?,?,?) ON CONFLICT(series,item_key) DO UPDATE SET
         label=excluded.label,manual=MAX(manual,excluded.manual),state=excluded.state,
@@ -238,12 +254,90 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
         finally {reading=null;}
     }
 
+    function getBrokenChapters(destRoot, folderByName, inventoryBySeries, downloads=[]) {
+        const perSeries = new Map();
+        if (!destRoot) return perSeries;
+        const downloadByPath=new Map(downloads.map(entry=>[path.resolve(entry.full).toLocaleLowerCase(),entry]));
+        const getActiveStat = (fullPath, size, mtime) => {
+            let stats;
+            try { stats = fsSync.statSync(fullPath); } catch { return false; }
+            if (!stats.isFile() || path.extname(fullPath).toLowerCase() !== '.cbz') return false;
+            if (size > 0 && stats.size !== Number(size)) return false;
+            if (mtime > 0 && Math.floor(stats.mtimeMs) !== Number(mtime)) return false;
+            return true;
+        };
+        function seriesPath(filePath) {
+            const file = path.resolve(filePath);
+            if (!matchesPath(destRoot,file)) return null;
+            const parts=path.relative(destRoot,file).split(path.sep);
+            if (parts.length < 2 || parts[0].toLowerCase().startsWith('.panelkeeper-')) return null;
+            const series=folderByName.get(parts[0].toLocaleLowerCase());
+            return series ? {file,series,key:series.toLocaleLowerCase()} : null;
+        }
+        function add(filePath, source, size=0, mtime=0, recoveryId=null) {
+            let found=source==='downloads' ? downloadByPath.get(path.resolve(filePath).toLocaleLowerCase()) : seriesPath(filePath);
+            if (!found) return;
+            if (source==='library' || source==='downloads') {
+                if (!getActiveStat(source==='downloads'?found.full:found.file,size,mtime)) return;
+            }
+            const key=source==='downloads'?found.series.toLocaleLowerCase():found.key;
+            if (!perSeries.has(key)) perSeries.set(key,new Map());
+            const identity=(source==='downloads'?found.full:found.file).toLocaleLowerCase();
+            perSeries.get(key).set(identity, {file:path.basename(source==='downloads'?found.full:found.file),source,recoveryId});
+        }
+
+        const recorded=db.prepare(`SELECT id,original_path,series,status FROM recovery_items
+            WHERE status IN ('available','expired') AND (
+                recovery_kind IN ('all-broken-pages','broken-pages-any','broken-pages-no-review')
+                OR recovery_action IN ('all_broken_pages_archived','damaged_chapter_auto_archived','damaged_chapter_no_review_archived'))`).all();
+        for (const row of recorded) {
+            const found=seriesPath(row.original_path);
+            if (!found || row.series.toLocaleLowerCase()!==found.key) continue;
+            if (fsSync.existsSync(found.file)) continue;
+
+            let parsed=null;
+            try { parsed=manager.parseSeriesChapter(path.basename(found.file),found.series); } catch {}
+            const current=inventoryBySeries.get(found.key)||[];
+            if (parsed?.key && current.some(entry=>entry.chapter_key===parsed.key)) continue;
+            add(found.file,row.status==='available'?'recovery':'expired',0,0,row.id);
+        }
+        if (qcDb) {
+        const qcRows=qcDb.prepare(`SELECT path,size,mtime FROM qc_cache
+            WHERE has_issues=1 AND EXISTS (
+                SELECT 1 FROM json_each(qc_cache.issues) AS issue
+                WHERE issue.value='broken_image_page'
+                    AND NOT EXISTS (SELECT 1 FROM qc_dismissed_issues d
+                        WHERE d.path=qc_cache.path AND d.issue=issue.value
+                          AND d.size=qc_cache.size AND d.mtime=qc_cache.mtime))
+            AND NOT EXISTS (SELECT 1 FROM qc_dismissed d
+                WHERE d.path=qc_cache.path AND d.size=qc_cache.size AND d.mtime=qc_cache.mtime)`).all();
+        for (const row of qcRows) add(row.path,downloadByPath.has(path.resolve(row.path).toLocaleLowerCase())?'downloads':'library',row.size,row.mtime);
+        const dismissed=qcDb.prepare(`SELECT 1 FROM qc_dismissed_issues
+            WHERE path=? AND issue='broken_image_page' AND size=? AND mtime=? LIMIT 1`);
+        const wholeDismissed=qcDb.prepare('SELECT 1 FROM qc_dismissed WHERE path=? AND size=? AND mtime=? LIMIT 1');
+        for (const row of db.prepare("SELECT path,kind,reason,size,mtime FROM file_issues WHERE status='pending'").all()) {
+            if (!(row.kind==='broken_image_page' ||
+                /Broken\/unreadable pages\s*\(/i.test(row.reason||'') ||
+                /Image findings:[^.]*\b(?:\d+|all)\s+broken\b/i.test(row.reason||''))) continue;
+            let stats;
+            try { stats=fsSync.statSync(row.path); } catch { continue; }
+            const size=stats.size,mtime=Math.floor(stats.mtimeMs);
+            if ((Number(row.size)>0 && size!==Number(row.size)) ||
+                (Number(row.mtime)>0 && mtime!==Number(row.mtime))) continue;
+            if (wholeDismissed.get(row.path,size,mtime)||dismissed.get(row.path,size,mtime)) continue;
+            add(row.path,downloadByPath.has(path.resolve(row.path).toLocaleLowerCase())?'downloads':'library');
+        }
+        }
+        return new Map([...perSeries].map(([key,values])=>[key,[...values.values()]
+            .sort((a,b)=>natural(a.file,b.file))]));
+    }
+
     async function getPage({page=0,limit=50,search='',filter='all',sort='name_asc',fresh=false}={}) {
         const {destRoot}=getRoots();
         const safeLimit=[25,50,100,250].includes(Number(limit)) ? Number(limit) : 50;
         const safePage=Math.max(0,Math.min(100000,Number.parseInt(page,10)||0));
         const q=safeText(search,200).toLocaleLowerCase();
-        const modeFilter=['all','missing','pending','tracked','manual','resolved'].includes(filter)?filter:'all';
+        const modeFilter=['all','missing','pending','incoming','broken','tracked','manual','resolved'].includes(filter)?filter:'all';
         const safeSort=['name_asc','name_desc','missing_asc','missing_desc','pending_desc','pending_asc'].includes(sort)?sort:'name_asc';
         const catalog=db.prepare('SELECT series,completed,last_scanned_at,missing_count FROM library_series_state ORDER BY series COLLATE NOCASE').all();
         const statesBySeries=new Map(catalog.map(x=>[x.series.toLocaleLowerCase(),x]));
@@ -264,6 +358,7 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
             catch{libraryAvailable=false;}}
         const folderByName=new Map(folders.map(x=>[x.toLocaleLowerCase(),x]));
         const rawDownloads=await readDownloads({force:fresh===true || fresh==='1'});
+        const brokenDownloadCandidates=[];
         const incomingBySeries=new Map();
 
         const mappedAwaitingImport=new Map();
@@ -306,14 +401,21 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
             }
             let parsed=null;
             try{parsed=manager.parseSeriesChapter(item.parseName||item.file,canonical);}catch{}
+            if (!item.loose && item.file.toLowerCase().endsWith('.cbz')) {
+                const sourceRoot=getRoots().sourceRoot;
+                const folder=item.folder==='(source root)'?'':item.folder;
+                const full=path.resolve(sourceRoot,folder,item.file);
+                if (matchesPath(sourceRoot,full)) brokenDownloadCandidates.push({full,series:canonical});
+            }
             if(!incomingBySeries.has(key))incomingBySeries.set(key,[]);
             incomingBySeries.get(key).push({file:item.file,folder:item.folder,loose:Boolean(item.loose),parsed,
                 label:parsed?.label||item.file,chapterKey:parsed?.key||'',
                 numberText:parsed?.numberText||'',volumeKey:parsed?.volumeKey||''});
         }
+        const brokenBySeries=getBrokenChapters(destRoot,folderByName,bySeries,brokenDownloadCandidates);
         const result=[];
         const summary={missing:0,seriesWithGaps:0,pending:0,pendingReplacements:0,incomingAdditional:0,
-            pendingFirstImport:0,tracked:0,series:0};
+            pendingFirstImport:0,tracked:0,series:0,brokenChapters:0,brokenAndMissing:0};
 
         for (const [seriesKey] of folderByName) {
             const state=statesBySeries.get(seriesKey);
@@ -324,10 +426,45 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
         }
         for(const [seriesKey,series] of folderByName){
             const state=statesBySeries.get(seriesKey);
+            const brokenEntries=brokenBySeries.get(seriesKey)||[];
+            const brokenFiles=brokenEntries.map(item=>item.file);
+            const brokenCount=brokenEntries.length;
+            const brokenRecoveryCount=brokenEntries.filter(item=>item.source==='recovery').length;
+            const brokenDownloadCount=brokenEntries.filter(item=>item.source==='downloads').length;
+            summary.brokenChapters+=brokenCount;
             const volumeMode=manager.getSeriesVolumeMode(series);
             const data=bySeries.get(seriesKey)||[];
+
+            const matchesCurrentGap=missingGapMatcher(data,volumeMode);
+            const overlappingKeys=new Set();
+            for(const entry of brokenEntries){
+                if(!['recovery','expired'].includes(entry.source))continue;
+                let parsed=null;
+                try{parsed=manager.parseSeriesChapter(entry.file,series);}catch{}
+                entry.alsoMissing=Boolean(state?.last_scanned_at && parsed && matchesCurrentGap(parsed));
+                if(entry.alsoMissing)overlappingKeys.add(parsed.key);
+            }
+            const overlappingBroken=overlappingKeys.size;
+            summary.brokenAndMissing+=overlappingBroken;
             const watchesByKey=new Map((watches.get(seriesKey)||[]).map(x=>[x.item_key,x]));
             const gaps=state?.last_scanned_at ? manager.calculateVolumeAwareMissingChapterNumbers(data,volumeMode) : {missing:[],count:0,ranges:[]};
+
+            const regular=data.filter(x=>!x.is_special&&!x.is_volume&&
+                !String(x.letter_suffix||'')&&Number.isSafeInteger(Number(x.chapter_number))&&
+                Number(x.chapter_number)>0);
+            const highestPresent=regular.length?regular.reduce((highest,x)=>Math.max(highest,Number(x.chapter_number)),0):null;
+            const pastHigh=highestPresent===null||volumeMode!=='off'?[]:brokenEntries
+                .filter(x=>['recovery','expired'].includes(x.source))
+                .map(x=>{let chapter=null;try{chapter=manager.parseSeriesChapter(x.file,series);}catch{}return {entry:x,chapter};})
+                .filter(x=>x.chapter&&!x.chapter.special&&!x.chapter.isVolume&&
+                    Number.isSafeInteger(Number(x.chapter.number))&&Number(x.chapter.number)>highestPresent+1)
+                .sort((a,b)=>Number(a.chapter.number)-Number(b.chapter.number));
+            const possiblyHiddenGap=pastHigh.length?{
+                from:highestPresent+1,to:Number(pastHigh[0].chapter.number)-1,
+                anchor:pastHigh[0].entry.file,recoveryId:pastHigh[0].entry.recoveryId,
+                dismissed:Boolean(dismissedGap.get(series,pastHigh[0].entry.recoveryId)),
+                backupStatus:pastHigh[0].entry.source
+            }:null;
             const parts=[];const known=new Set();
             const add=(item)=>{if(known.has(item.key))return;known.add(item.key);parts.push(item);};
             for(const missing of gaps.missing.slice(0,MAX_GAPS_PER_SERIES)){
@@ -384,11 +521,33 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
                 if(exists){add({key:saved.item_key,label:saved.label,chapterNumber:null,volumeKey:'',chapterKey:parsed?.key||'',source:'resolved',
                     pending:[],tracking:{state:saved.state,note:saved.note,manual:Boolean(saved.manual),updatedAt:saved.updated_at},inLibrary:true,isMissing:false});}
             }
+
+            const brokenIdentityKeys = new Set(brokenEntries
+                .filter(entry=>entry.source==='library'||entry.source==='recovery'||entry.source==='expired')
+                .map(entry=>{try{return manager.parseSeriesChapter(entry.file,series)?.key||'';}catch{return '';}})
+                .filter(Boolean));
+            const replacementDownloads = new Map();
+            for (const arrival of arrivals) {
+                if (!arrival.parsed?.key || !brokenIdentityKeys.has(arrival.parsed.key)) continue;
+                if (!replacementDownloads.has(arrival.parsed.key)) replacementDownloads.set(arrival.parsed.key,[]);
+                replacementDownloads.get(arrival.parsed.key).push({file:arrival.file,folder:arrival.folder});
+            }
+            for (const entry of brokenEntries) {
+                if (entry.source==='downloads') continue;
+                let parsed=null;
+                try { parsed=manager.parseSeriesChapter(entry.file,series); } catch {}
+                entry.pendingReplacements = replacementDownloads.get(parsed?.key)||[];
+            }
             const pendingCount=arrivals.length;
             const active=parts.filter(x=>x.isMissing);
             const matchesGap=missingGapMatcher(data,volumeMode);
-            const classifiedIncoming=arrivals.map(x=>({file:x.file,folder:x.folder,label:x.label,
-                loose:Boolean(x.loose),matched:matchesGap(x.parsed)||active.some(part=>parsedMatchesItem(part,x.parsed,volumeMode))}));
+            const classifiedIncoming=arrivals.map(x=>{
+                const brokenReplacement=Boolean(x.parsed?.key && brokenIdentityKeys.has(x.parsed.key));
+                const missingReplacement=matchesGap(x.parsed)||active.some(part=>parsedMatchesItem(part,x.parsed,volumeMode));
+                return {file:x.file,folder:x.folder,label:x.label,loose:Boolean(x.loose),
+                    matched:brokenReplacement||missingReplacement,
+                    replacementType:brokenReplacement?'broken':missingReplacement?'missing':null};
+            });
             const pendingReplacementCount=classifiedIncoming.filter(x=>x.matched).length;
             const incomingAdditionalCount=pendingCount-pendingReplacementCount;
             summary.pending+=pendingCount;
@@ -405,11 +564,14 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
             if(q&&!seriesMatched)shown=shown.filter(x=>[x.label,...x.pending.map(p=>p.file)]
                 .some(value=>String(value||'').toLocaleLowerCase().includes(q)));
 
-            if (modeFilter==='all' && !q && !shown.length && !pendingCount)continue;
+            if (modeFilter==='all' && !q && !shown.length && !pendingCount && !brokenCount)continue;
             const incomingMatchesSearch = arrivals.some(x=>[x.file,x.folder,x.label]
                 .some(value=>String(value||'').toLocaleLowerCase().includes(q)));
-            if(!shown.length && !((modeFilter==='all'||modeFilter==='pending')&&pendingCount&&
-                (!q || incomingMatchesSearch || seriesMatched)))continue;
+            const brokenMatchesSearch=brokenFiles.some(file=>file.toLocaleLowerCase().includes(q));
+            if(!shown.length && !((modeFilter==='all'||modeFilter==='pending'||modeFilter==='incoming')&&pendingCount&&
+                (!q || incomingMatchesSearch || seriesMatched)) &&
+                !((modeFilter==='all'||modeFilter==='broken')&&brokenCount&&
+                (!q || brokenMatchesSearch || seriesMatched)))continue;
             const allPending=classifiedIncoming;
             result.push({series,volumeMode,completed:Boolean(state?.completed),scanned:Boolean(state?.last_scanned_at),
                 lastScannedAt:state?.last_scanned_at||null,missingCount:gaps.count,
@@ -417,7 +579,9 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
                 missingTotal:gaps.count+active.filter(x=>x.source!=='gap').length,
                 missingRanges:gaps.ranges,
                 additionalMissingLabels:active.filter(x=>x.source!=='gap').map(x=>x.label),
-                displayedGaps:gaps.missing.length,pendingCount,pendingReplacementCount,incomingAdditionalCount,items:shown,
+                displayedGaps:gaps.missing.length,pendingCount,pendingReplacementCount,incomingAdditionalCount,
+                brokenCount,brokenRecoveryCount,brokenDownloadCount,brokenAndMissing:overlappingBroken,possiblyHiddenGap,brokenEntries:brokenEntries.slice(0,100),
+                brokenFiles:brokenFiles.slice(0,100),brokenTruncated:brokenCount>100,items:shown,
                 incoming:allPending.slice(0,350),incomingTruncated:allPending.length>350,
                 warnings:!state?.last_scanned_at?['Inventory has not scanned this series yet.']:[]});
         }
@@ -427,7 +591,7 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
             .reduce((total,row)=>total+row.items.length,0);
         summary.pending=summary.pendingLibrary+summary.pendingFirstImport;
 
-        if (modeFilter === 'all' || modeFilter === 'pending') {
+        if (modeFilter === 'all' || modeFilter === 'pending' || modeFilter === 'incoming') {
             for (const mapped of mappedAwaitingImport.values()) {
                 const files=mapped.items;
                 const matchesSeries=mapped.series.toLocaleLowerCase().includes(q);
@@ -437,7 +601,7 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
                     mappedAwaitingImport:true,mappedLibraryUnavailable:!libraryAvailable,
                     lastScannedAt:null,missingCount:0,missingTotal:0,
                     missingRanges:[],additionalMissingLabels:[],displayedGaps:0,
-                    pendingCount:files.length,pendingReplacementCount:0,incomingAdditionalCount:0,
+                    pendingCount:files.length,pendingReplacementCount:0,incomingAdditionalCount:0,brokenCount:0,brokenRecoveryCount:0,brokenDownloadCount:0,possiblyHiddenGap:null,brokenFiles:[],brokenEntries:[],
                     pendingFirstImportCount:files.length,items:[],
                     incoming:files.slice(0,350).map(x=>({...x,category:'first_import'})),
                     incomingTruncated:files.length>350,warnings:[]});
@@ -475,6 +639,6 @@ function makeWantedFeed({db, manager, now=()=>Date.now()}) {
                 checkedAt:rawDownloads.checkedAt},
             generatedAt:new Date(now()).toISOString()};
     }
-    return {getPage,save,addManual,removeManual,readDownloads};
+    return {getPage,save,addManual,removeManual,readDownloads,setGapReview};
 }
 module.exports={makeWantedFeed,watchKey,parsedMatchesItem};
