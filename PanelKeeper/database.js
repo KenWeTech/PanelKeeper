@@ -126,6 +126,13 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_file_issues_status ON file_issues(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_recovery_status ON recovery_items(status, created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS wanted_gap_reviews (
+        series TEXT NOT NULL,
+        recovery_id INTEGER NOT NULL,
+        dismissed_at TEXT NOT NULL,
+        PRIMARY KEY (series, recovery_id)
+    );
+
     CREATE TABLE IF NOT EXISTS missing_chapter_tracker (
         series TEXT NOT NULL,
         item_key TEXT NOT NULL,
@@ -501,6 +508,8 @@ const defaultSettings = {
     kavitaRescanImports: 'true',
     kavitaRescanEdits: 'true',
     kavitaRescanCovers: 'true',
+    kavitaRescanUseLibraryForImports: 'false',
+    kavitaRescanLibraryThreshold: '4',
     kavitaAutoCoverDesign: JSON.stringify({ template: 'Chapter {number}', position: 'bottom-center', fontSize: 10, textColor: '#ffffff', outlineColor: '#000000', outlineWidth: 3, panelEnabled: true, panelColor: '#000000', panelOpacity: 0.35 }),
     minimumFileAgeSeconds: '120',
     logRetention: '5000',
