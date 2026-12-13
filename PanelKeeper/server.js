@@ -8,7 +8,8 @@ const db = require('./database');
 const qcDb = require('./qc-database');
 const manager = require('./manager');
 const activityHistory = require('./utils/activity-history');
-const wantedFeed = require('./utils/wanted-chapter-feed').makeWantedFeed({db,manager});
+const wantedFeed = require('./utils/wanted-chapter-feed').makeWantedFeed({db,manager,qcDb});
+const githubReleaseStatus = require('./utils/github-release-status').createGithubReleaseStatus({ installedVersion: require('./package.json').version });
 const { isJxlPage, previewJxlEntry } = require('./utils/jxl-preview-utils');
 const { resolveSchedulerTimezone, schedulerDateValue, elapsedSecondsBetween, resolveElapsedSeconds, calculateNextCronRun, describeCronSchedule, parseScheduleStartTime, buildPresetCron, normalizeScheduleStartTime, cronRunsAtMidnight, inferSchedulePreset } = require('./utils/scheduler-utils');
 
@@ -142,7 +143,7 @@ function checkAutomaticFullQcSchedule() {
         const previous = Math.max(Number.isFinite(lastCompleted) ? lastCompleted : 0,
             Number.isFinite(lastStopped) ? lastStopped : 0);
         if (previous && Date.now()-previous < intervalHours*3600000) return;
-        const job = manager.startQcScan({ reason:'scheduled full QC inspection', autoFix:false, useCache:true });
+        const job = manager.startQcScan({ reason:'scheduled full QC inspection', useCache:true });
         if (!job.alreadyRunning) manager.log(`Started independent, detection-only full-library QC inspection (${intervalHours}-hour schedule).`);
     } catch (error) { manager.log(`Automatic full QC inspection was not started: ${error.message}`, 'WARN'); }
 }
@@ -352,6 +353,11 @@ function refreshScheduler() {
 
 app.get('/api/health', (req, res) => res.json({ ok: true, running: manager.isPipelineRunning(), version: require('./package.json').version }));
 
+app.get('/api/update-check', asyncRoute(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.json(await githubReleaseStatus.check({ force: req.query.force === '1' }));
+}));
+
 app.get('/api/history/facets', (req,res)=>{
     try {res.json(activityHistory.facets({...req.query,timeZone:getSchedulerTimezone()}));}
     catch(error){sendError(res,error,400);}
@@ -490,7 +496,7 @@ const notificationSettingKeys = [
 ];
 const allowedSettings = new Set([
     'sourceRoot', 'destination', 'sourceFolderMode', 'webhookUrl', 'cronSchedule', 'pipelineOrder',
-    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'historyRetentionDays', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'logRetention', 'schedulerTimezone',
+    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'historyRetentionDays', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports', 'kavitaRescanLibraryThreshold', 'logRetention', 'schedulerTimezone',
     'logFileMaxMB', 'minimumFileAgeSeconds', ...notificationSettingKeys
 ]);
 app.post('/api/settings', (req, res) => {
@@ -514,10 +520,13 @@ app.post('/api/settings', (req, res) => {
                 return sendError(res, new Error('Automatic QC actions must be enabled or disabled.'), 400);
             }
         }
-        if (['recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers'].includes(key) && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
+        if (['recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports'].includes(key) && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
             return sendError(res, new Error('Setting must be enabled or disabled.'), 400);
         }
-        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
+        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
+        if (key === 'kavitaRescanLibraryThreshold' && (!/^\d+$/.test(value) || (Number(value) !== 0 && (Number(value) < 3 || Number(value) > 250)))) {
+            return sendError(res, new Error('Kavita library scan threshold must be 0 or 3–250 series.'), 400);
+        }
         if (key === 'historyRetentionDays' && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 3650)) {
             return sendError(res, new Error('History retention must be from 1 to 3650 days.'), 400);
         }
@@ -872,6 +881,17 @@ app.delete('/api/issues/:id/pages/:entryIndex', asyncRoute(async (req, res) => r
 app.post('/api/issues/:id/pages/reorder', asyncRoute(async (req, res) => res.json(await manager.reorderIssueArchivePages(req.params.id, req.body?.entryOrder, req.body?.editSession))));
 
 app.get('/api/studio/queue', asyncRoute(async (req,res)=>res.json(await manager.listStudioQueue({page:req.query.page,limit:req.query.limit}))));
+app.get('/api/studio/merge-draft', asyncRoute(async (req,res)=>res.json(await manager.getStudioMergeDraft())));
+app.post('/api/studio/merge-draft', (req,res)=>{
+    try{res.json(manager.saveStudioMergeDraft(req.body||{}));}catch(error){sendError(res,error,400);}
+});
+app.delete('/api/studio/merge-draft', (req,res)=>{
+    try{res.json(manager.discardStudioMergeDraft());}catch(error){sendError(res,error,400);}
+});
+app.post('/api/studio/queue/preview', asyncRoute(async (req,res)=>res.json(await manager.previewStudioMergeQueue(req.body?.ids))));
+app.get('/api/studio/queue/:id/pages/:index', asyncRoute(async (req,res)=> {
+    await streamArchiveEntry(res, await manager.getStudioQueuePage(req.params.id,req.params.index));
+}));
 app.post('/api/studio/queue', asyncRoute(async (req,res)=>res.json(await manager.addStudioQueueItems(req.body?.items))));
 app.post('/api/studio/queue/group', (req,res)=>{
     try {res.json(manager.groupStudioQueueItems(req.body?.ids,req.body?.action));}catch(error){sendError(res,error,400);}
@@ -1576,7 +1596,7 @@ app.post('/api/qc/cache/reset', (req, res) => {
 
 app.get('/api/qc/scan', (req, res) => {
     try {
-        res.json(manager.startQcScan({ reason: 'manual QC scan', autoFix: false, useCache: true }));
+        res.json(manager.startQcScan({ reason: 'manual QC scan', useCache: true }));
     } catch (error) { sendError(res, error); }
 });
 
@@ -1651,6 +1671,9 @@ app.get('/api/wanted', asyncRoute(async (req,res)=>{
 app.put('/api/wanted/track', (req,res)=>{
     try {res.json(wantedFeed.save(req.body||{}));}
     catch(error){sendError(res,error,400);}
+});
+app.post('/api/wanted/gap-review', (req,res)=>{
+    try {res.json(wantedFeed.setGapReview(req.body||{}));}catch(error){sendError(res,error,400);}
 });
 app.post('/api/wanted/track', (req,res)=>{
     try {res.json(wantedFeed.addManual(req.body||{}));}
