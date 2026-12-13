@@ -88,6 +88,15 @@ qcDb.exec(`
     );
     CREATE INDEX IF NOT EXISTS idx_qc_studio_order ON qc_studio_queue(sort_order,id);
 
+    CREATE TABLE IF NOT EXISTS qc_studio_merge_draft (
+        id INTEGER PRIMARY KEY CHECK (id=1),
+        source_ids TEXT NOT NULL,
+        pages TEXT NOT NULL,
+        page_number INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS qc_image_blacklist (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         sha256 TEXT NOT NULL UNIQUE CHECK (length(sha256)=64),
