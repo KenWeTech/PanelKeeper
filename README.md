@@ -12,7 +12,7 @@ PanelKeeper works with files that already exist in your configured folders. It d
 
 ## Features
 
-- **Automated CBZ processing:** Map incoming source folders to destination manga folders. Scheduled processing handles new files and applies the configured naming, metadata, and cover rules.
+- **Automated CBZ processing:** Map incoming source folders to destination manga folders. Scheduled processing handles new files and applies the configured naming, metadata, and cover rules. Multiple source folders with different titles are allowed to be mapped to a manga.
 - **Chapter-aware organization:** Recognizes chapter numbers, decimals, lettered parts, named Specials, and optional per-manga volume modes. Global ignored words and phrases apply across the library; additional per-series rules are stored separately and apply only to the selected manga. Both are combined during chapter parsing and QC.
 - **Conservative chapter upgrades:** Compares image content and reading order before replacing an existing chapter. Verified upgrades move the previous version to Recovery. Uncertain comparisons are sent to Chapter Conflicts so both copies can be reviewed.
 - **Quality Control:** Detects naming, Special-folder, ComicInfo, archive, duplicate-chapter, unsupported-image, blank-page, broken-page, and image-blacklist issues. Findings can be repaired manually or dismissed as **Not an Issue**.
