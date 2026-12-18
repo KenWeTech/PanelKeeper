@@ -17,10 +17,11 @@ PanelKeeper works with files that already exist in your configured folders. It d
 - **Conservative chapter upgrades:** Compares image content and reading order before replacing an existing chapter. Verified upgrades move the previous version to Recovery. Uncertain comparisons are sent to Chapter Conflicts so both copies can be reviewed.
 - **Quality Control:** Detects naming, Special-folder, ComicInfo, archive, duplicate-chapter, unsupported-image, blank-page, broken-page, and image-blacklist issues. Findings can be repaired manually or dismissed as **Not an Issue**.
 - **Image Blacklist and Whitelist:** Manage exact-image matches and visual suggestions to identify unwanted pages, while keeping approved images from being flagged by matching checks.
-- **Loose chapter folders:** Detect eligible image folders and package them as CBZ chapters through the existing QC and processing workflows.
+- **Loose chapter folders:** Detect eligible image folders and package them as CBZ chapters through the existing QC, processing, and Recovery workflows.
 - **JPEG XL conversion:** Preview JXL pages and convert JXL images inside individual or multiple CBZ files to lossless WebP, with PNG fallback for oversized or incompatible pages. The original archive is retained in Recovery.
 - **Library Manager:** Tracks manga folders and chapter inventory, identifies missing chapter numbers and duplicates, and supports folder renames/merges, chapter renames, and removal to Recovery.
-- **Wanted Chapters:** A separate `/wanted` page shows chapter gaps, incoming downloads, pending replacements, and a personal chapter checklist.
+- **Wanted Chapters:** A separate `/wanted` page tracks missing and broken chapters, pending replacements, additional incoming downloads, and a personal checklist.
+- **Studio Merge & Split:** Assemble selected chapter pages into a new CBZ or split a CBZ/volume into multiple chapters, with page previews, custom split points and output names.
 - **Completed-series tracking:** Mark a manga complete to protect existing chapters from automatic replacement and save a fresh chapter baseline. Later successful inventory scans detect previously tracked files that have disappeared, including trailing chapters beyond the current highest number.
 - **Chapter covers:** Select or import a local image and insert it as the first page of existing or new CBZ files. Optional Kavita integration to pull current cover.
 - **ComicInfo metadata:** Choose a global handling policy for CBZ files, **Leave alone** is the default. Update, Remove, Replace, and Upgrade are opt-in policies. Global and per-series templates are available for Replace and Upgrade.
@@ -181,9 +182,20 @@ A folder that is missing or inaccessible is not treated as an empty manga, and a
 
 ## Wanted Chapters
 
-Open `http://YOUR-PANELKEEPER-HOST:7001/wanted` directly. **Wanted Chapters** is a separate page, with no link in the main navigation for now. It uses PanelKeeper's library inventory to show missing chapter numbers and ranges, including per-manga volume handling and tracked chapters missing from completed manga.
+Open `http://YOUR-PANELKEEPER-HOST:7001/wanted` directly. **Wanted Chapters** is a separate page, not currently linked in the main navigation. It uses PanelKeeper's library inventory to show missing chapter numbers and ranges, including per-manga volume handling and missing chapters previously recorded for completed series.
 
-The page also monitors the configured Downloads folder for incoming CBZs and loose chapter folders from mapped sources. **Pending replacements** are shown separately from additional incoming chapters and series awaiting their first import. Search, sort by missing or pending counts, copy series titles, and use the personal checklist and notes to track chapters. The page refreshes while open but does not start the processing pipeline.
+**Missing** and **Broken** are counted separately. Broken chapters can be identified from QC findings in the Library or Downloads, or from damaged chapters previously moved to Recovery. The broken-chapter list shows where each copy is located (**In Library**, **In Downloads**, **In Recovery**, or **Recovery expired**). If a broken chapter also occupies a missing-gap position, Wanted identifies the overlap without adding it to the Missing total twice. When removing a higher-numbered broken chapter makes an earlier gap disappear from the inferred range, Wanted can show a separate **possible hidden-gap warning**. You can mark the warning as expected or reopen it later; it does not alter the Missing count.
+
+The page monitors mapped download sources for both **pending replacements** (downloads matching a missing or broken chapter) and **additional incoming chapters**, including manga awaiting their first import. Those totals stay separate, so a replacement is not counted as new incoming content. Search, filter, sort, copy series titles, and maintain a personal chapter checklist with notes. Live monitoring updates the download view while the page is open; **Rescan inventory** uses the existing inventory scan and shows progress beside Live monitoring only while a scan is active. Viewing Wanted does not start the processing pipeline.
+
+## Studio — Merge and Split Chapters
+
+Use the **Studio** tab to work with CBZ chapters already queued from Library Manager or eligible Attention records. The shared Work Queue supports selections across pages, chapter grouping, and read-only page inspection. Studio has separate **Merge**, **Split**, and **Crop** workspaces; **Crop is coming soon**.
+
+- **Merge Chapters:** Select **2–8 queued chapters from the same manga**, arrange their pages, and include or exclude images before creating a new CBZ. Merge drafts preserve page order and selections; you can hide deselected pages and preview the included pages in the continuous-scroll viewer. Choose an unused chapter label for the output.
+- **Split Chapters:** Split a queued CBZ or multi-chapter volume into **2–24 new chapters**. Set the number of outputs, adjust page boundaries, preview each section, and give every output its own chapter label.
+
+Studio creates **new, verified CBZ files without overwriting or deleting the originals**. It checks output names before writing and records successful operations in History. Inspect the results before deciding whether to move the source chapters to Recovery using the existing Library Manager tools.
 
 ## Chapter covers and Kavita
 
