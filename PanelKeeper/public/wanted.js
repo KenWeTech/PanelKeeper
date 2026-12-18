@@ -8,6 +8,45 @@
     let expandPreference=null;
     let page=0,requestNo=0,loading=false,typingTimer=null,toastTimer=null;
     let current=null;
+    let inventoryPollTimer=null,inventoryHadActiveJob=false,inventorySubmitting=false;
+    function showInventoryProgress(job){
+        const panel=$('wantedInventoryProgress'),button=$('rescan');
+        if(!job){panel.hidden=true;button.disabled=inventorySubmitting;inventoryHadActiveJob=false;return false;}
+        const running=job.status==='running'||job.status==='queued';
+        const done=Math.max(0,Number(job.doneSeries||0));
+        const total=Math.max(0,Number(job.totalSeries||0));
+        const percent=total?Math.min(100,Math.round(done/total*100)):0;
+        panel.hidden=!running;
+        $('wantedInventoryProgressBar').value=percent;
+        $('wantedInventoryProgressPercent').textContent=total?`${percent}%`:'Preparing…';
+        $('wantedInventoryProgressText').textContent=running?'Scanning library inventory…':
+            job.status==='completed'?'Library inventory scan complete':
+            job.status==='completed_with_errors'?'Inventory scan finished with errors':
+            job.status==='failed'?'Library inventory scan failed':`Library inventory scan ${job.status}`;
+        $('wantedInventoryProgressDetail').textContent=running
+            ? `${number(done)} of ${number(total)} manga folders checked${job.currentSeries?` · ${job.currentSeries}`:''}`
+            : `${number(done)} of ${number(total)} manga folders checked${job.errorCount?` · ${number(job.errorCount)} errors`:''}${job.error?` · ${job.error}`:''}`;
+        button.disabled=inventorySubmitting||running;
+        if(inventoryHadActiveJob&&!running){
+            toast(job.status==='completed' ? 'Inventory scan complete.' :
+                job.status==='completed_with_errors' ? 'Inventory scan finished with errors.' :
+                job.status==='failed' ? 'Inventory scan failed.' : 'Inventory scan ended.');
+            load(true);
+        }
+        inventoryHadActiveJob=running;
+        return running;
+    }
+    async function pollInventoryProgress(){
+        if(inventoryPollTimer)clearTimeout(inventoryPollTimer);
+        let running=false;
+        try {const job=await fetchJson('/api/library/scan/status');running=showInventoryProgress(job);}
+        catch(error){
+            $('wantedInventoryProgress').hidden=true;
+            if(inventoryHadActiveJob){toast(`Inventory status unavailable: ${error.message}`);inventoryHadActiveJob=false;}
+            $('rescan').disabled=inventorySubmitting;
+        }
+        inventoryPollTimer=setTimeout(pollInventoryProgress,running?1800:20000);
+    }
     const number=value=>Number(value||0).toLocaleString();
     const timestamp=value=>value ? new Date(value).toLocaleString() : 'Not scanned';
     function node(type,className='',content=''){
@@ -20,6 +59,52 @@
         const el=node('button',className,text);el.type='button';el.addEventListener('click',handler);return el;
     }
     function tag(text,cls='') {return node('span',`pill ${cls}`,text);}
+
+    let activeWantedDialog=null;
+    function confirmWantedDialog(message,{title='PanelKeeper',confirmText='Continue'}={}) {
+        if(activeWantedDialog)activeWantedDialog(false);
+        const backdrop=$('appDialogBackdrop'),confirm=$('appDialogConfirm'),cancel=$('appDialogCancel');
+        const previousFocus=document.activeElement;
+        const previousOverflow=document.body.style.overflow;
+        $('appDialogTitle').textContent=title;
+        $('appDialogMessage').textContent=String(message);
+        confirm.textContent=confirmText;
+        backdrop.classList.add('open');
+        backdrop.setAttribute('aria-hidden','false');
+        document.body.style.overflow='hidden';
+        return new Promise(resolve=>{
+            let settled=false;
+            const finish=value=>{
+                if(settled)return;
+                settled=true;
+                cancel.removeEventListener('click',onCancel);
+                confirm.removeEventListener('click',onConfirm);
+                backdrop.removeEventListener('click',onBackdrop);
+                document.removeEventListener('keydown',onKeydown);
+                backdrop.classList.remove('open');
+                backdrop.setAttribute('aria-hidden','true');
+                document.body.style.overflow=previousOverflow;
+                activeWantedDialog=null;
+                if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});
+                resolve(value);
+            };
+            const onCancel=()=>finish(false),onConfirm=()=>finish(true);
+            const onBackdrop=event=>{if(event.target===backdrop)finish(false);};
+            const onKeydown=event=>{
+                if(event.key==='Escape'){event.preventDefault();finish(false);}
+                if(event.key==='Tab'){
+                    if(event.shiftKey && document.activeElement===cancel){event.preventDefault();confirm.focus();}
+                    else if(!event.shiftKey && document.activeElement===confirm){event.preventDefault();cancel.focus();}
+                }
+            };
+            activeWantedDialog=finish;
+            cancel.addEventListener('click',onCancel);
+            confirm.addEventListener('click',onConfirm);
+            backdrop.addEventListener('click',onBackdrop);
+            document.addEventListener('keydown',onKeydown);
+            requestAnimationFrame(()=>confirm.focus({preventScroll:true}));
+        });
+    }
     function toast(text) {
         const el=$('toast');el.textContent=String(text);el.classList.remove('hidden');
         clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.add('hidden'),4500);
@@ -298,7 +383,7 @@
         noteRow.append(input,saveButton);
         if(item.tracking?.manual){
             noteRow.append(button('Remove',async()=>{
-                if(!window.confirm(`Remove your personal tracker for ${item.label}?`))return;
+                if(!await confirmWantedDialog(`Remove your personal tracker for ${item.label}?`,{title:'Remove personal checklist entry?',confirmText:'Remove Entry'}))return;
                 try{await send('/api/wanted/track','DELETE',{series:series.series,key:item.key});toast('Personal entry removed.');await load(false);}
                 catch(error){toast(error.message);}
             },'btn small ghost warn'));
@@ -311,7 +396,12 @@
         const details=node('details','incoming-box');
         details.open=shownIncoming.get(series.series)||false;
         details.addEventListener('toggle',()=>shownIncoming.set(series.series,details.open));
-        const summary=node('summary','',`Incoming download files (${number(series.pendingCount)})`);details.append(summary);
+        const incomingCount=Number(series.incomingAdditionalCount||0)+Number(series.pendingFirstImportCount||0);
+        const replacementCount=Number(series.pendingReplacementCount||0);
+        const labels=[];
+        if(incomingCount)labels.push(`${number(incomingCount)} incoming`);
+        if(replacementCount)labels.push(`${number(replacementCount)} pending replacements`);
+        const summary=node('summary','',`Downloads · ${labels.join(' · ')||'0 files'}`);details.append(summary);
         const list=node('div','incoming-list');
         const files=series.incoming||[];
         if(!files.length)list.append(node('p','muted','No matching download files currently detected for this series.'));
@@ -366,9 +456,14 @@
     $('collapseAll').addEventListener('click',()=>setAllExpanded(false));
     $('refresh').addEventListener('click',()=>load(true));
     $('rescan').addEventListener('click',async()=>{
-        $('rescan').disabled=true;
-        try{const result=await send('/api/library/scan','POST',{});toast(result.job?.alreadyRunning?'Inventory scan already running.':'Library inventory scan queued. Refreshes will reflect its results.');}
-        catch(error){toast(error.message);}finally{$('rescan').disabled=false;}
+        inventorySubmitting=true;$('rescan').disabled=true;
+        showInventoryProgress({status:'queued',doneSeries:0,totalSeries:0});
+        try{
+            const result=await send('/api/library/scan','POST',{});
+            toast(result.job?.alreadyRunning?'Inventory scan already running.':'Library inventory scan started.');
+            showInventoryProgress(result.job);
+        }catch(error){toast(error.message);}
+        finally{inventorySubmitting=false;await pollInventoryProgress();}
     });
     $('search').addEventListener('input',()=>{clearTimeout(typingTimer);page=0;typingTimer=setTimeout(()=>load(false,true),300);});
     for(const id of ['filter','sort','pageSize'])$(id).addEventListener('change',()=>{page=0;load(false,true);});
@@ -381,5 +476,6 @@
     updateBackToTop();
     setInterval(()=>{if(document.visibilityState==='visible')load(false);},20000);
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')load(false);});
+    pollInventoryProgress();
     load(true);
 })();
