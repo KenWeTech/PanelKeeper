@@ -55,7 +55,12 @@
   </div>
 </section>
 <section class="toolbar" aria-label="Find and filter"><div class="field search"><label for="search">Search series, chapter, file or note</label><input id="search" autocomplete="off" type="search" placeholder="Find a manga, chapter or downloader file…"></div><div class="field"><label for="filter">Show</label><select id="filter"><option value="all">Missing + incoming</option><option value="missing">Missing, not downloaded</option><option value="pending">Pending replacements</option><option value="incoming">Incoming only</option><option value="broken">Broken chapters</option><option value="tracked">My tracked chapters</option><option value="manual">My added chapters</option><option value="resolved">Resolved checklist entries</option></select></div><div class="field"><label for="sort">Sort series</label><select id="sort"><option value="name_asc">Series A–Z</option><option value="name_desc">Series Z–A</option><option value="missing_asc">Fewest missing first</option><option value="missing_desc">Most missing first</option><option value="pending_desc">Most pending downloads first</option><option value="pending_asc">Fewest pending downloads first</option></select></div><div class="field"><label for="pageSize">Series per page</label><select id="pageSize"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option><option value="250">250</option></select></div></section>
-<div class="status-line" aria-live="polite"><span class="live-dot" id="live-dot"></span><strong id="live-status">Connecting…</strong><span id="checked-time"></span></div>
+<div class="status-line" aria-live="polite"><span class="live-dot" id="live-dot"></span><strong id="live-status">Connecting…</strong><span id="checked-time"></span>
+<div id="wantedInventoryProgress" class="wanted-inventory-progress" role="status" aria-live="polite" hidden>
+  <div class="wanted-inventory-progress-head"><strong id="wantedInventoryProgressText">Checking inventory scan…</strong><span id="wantedInventoryProgressPercent">0%</span></div>
+  <progress id="wantedInventoryProgressBar" max="100" value="0" aria-label="Library inventory scan progress"></progress>
+  <div id="wantedInventoryProgressDetail" class="hint"></div>
+</div></div>
 <div id="warnings" aria-live="polite"></div>
 <div class="results-controls">
   <span class="results-heading" id="result-count">Chapter worklist</span>
@@ -65,5 +70,16 @@
 <nav class="pager" aria-label="Results pagination"><button class="btn" id="previous">← Previous</button><span id="pager">—</span><button class="btn" id="next">Next →</button></nav>
 
 </main><button id="backToTop" class="btn back-to-top" type="button" title="Back to top" aria-label="Back to top">↑</button><div class="toast hidden" role="status" id="toast"></div>
+
+<div id="appDialogBackdrop" class="app-dialog-backdrop" aria-hidden="true">
+  <section class="app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="appDialogTitle" aria-describedby="appDialogMessage">
+    <h2 id="appDialogTitle">PanelKeeper</h2>
+    <div id="appDialogMessage" class="app-dialog-message"></div>
+    <div class="app-dialog-actions">
+      <button type="button" id="appDialogCancel" class="btn dialog-cancel">Cancel</button>
+      <button type="button" id="appDialogConfirm" class="btn primary dialog-confirm">OK</button>
+    </div>
+  </section>
+</div>
 <script src="/wanted.js" defer></script>
 </body></html>

@@ -15,6 +15,7 @@ const MAX_EOCD_SEARCH = 22 + 0xffff;
 const MAX_CENTRAL_DIRECTORY_BYTES = 128 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff']);
 const { isRecognizedImageExtension, SUPPORTED_PAGE_EXTENSIONS } = require('./image-format-utils');
+const { summarizeComparisonQuality } = require('./conflict-quality-reasons');
 
 function zipError(message, code = 'ZIP_FORMAT_ERROR') {
     const error = new Error(message);
@@ -518,9 +519,7 @@ async function compareImageCoverage(sourcePath, sourceDirectory, libraryPath, li
     const libraryQuality = await quality.inspectArchive(libraryPath, { directory: libraryDirectory });
     const problem = q => q.broken.length || q.unverified.length || q.unsupported.length || q.duplicates.length || q.blanks.length;
     if (problem(sourceQuality) || problem(libraryQuality)) {
-        const src = sourceQuality.summary || (sourceQuality.unsupported.length ? 'Contains unsupported image pages.' : 'No verified image-quality issues.');
-        const lib = libraryQuality.summary || (libraryQuality.unsupported.length ? 'Contains unsupported image pages.' : 'No verified image-quality issues.');
-        return { relation: 'ambiguous', reason: `Automatic comparison stopped for page-quality review. Incoming: ${src} Library: ${lib}`, qualityReview: true,
+        return { relation: 'ambiguous', reason: summarizeComparisonQuality(sourceQuality, libraryQuality), qualityReview: true,
             sourcePageCount: sourceQuality.total, libraryPageCount: libraryQuality.total };
     }
     const sourcePages = imageEntries(sourceDirectory);

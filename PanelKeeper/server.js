@@ -8,6 +8,7 @@ const db = require('./database');
 const qcDb = require('./qc-database');
 const manager = require('./manager');
 const activityHistory = require('./utils/activity-history');
+const { displayConflictReason } = require('./utils/conflict-quality-reasons');
 const wantedFeed = require('./utils/wanted-chapter-feed').makeWantedFeed({db,manager,qcDb});
 const githubReleaseStatus = require('./utils/github-release-status').createGithubReleaseStatus({ installedVersion: require('./package.json').version });
 const { isJxlPage, previewJxlEntry } = require('./utils/jxl-preview-utils');
@@ -777,6 +778,8 @@ app.get('/api/conflicts', asyncRoute(async (req, res) => {
         const checked = value => value ? (presence.get(path.resolve(value)) ?? null) : null;
         res.json({ items: conflicts.map((item,i) => ({
             ...item,
+
+            decision_reason: displayConflictReason(item.decision_reason),
             ...proposals[i],
             proposedExists: proposals[i].proposedIsCurrent ? false : checked(proposals[i].proposedPath),
             source_location: manager.getConflictSourceLocation(item),
@@ -881,6 +884,9 @@ app.delete('/api/issues/:id/pages/:entryIndex', asyncRoute(async (req, res) => r
 app.post('/api/issues/:id/pages/reorder', asyncRoute(async (req, res) => res.json(await manager.reorderIssueArchivePages(req.params.id, req.body?.entryOrder, req.body?.editSession))));
 
 app.get('/api/studio/queue', asyncRoute(async (req,res)=>res.json(await manager.listStudioQueue({page:req.query.page,limit:req.query.limit}))));
+app.get('/api/studio/queue/group/:id', (req,res)=>{
+    try {res.json(manager.listStudioQueueGroup(req.params.id));}catch(error){sendError(res,error,400);}
+});
 app.get('/api/studio/merge-draft', asyncRoute(async (req,res)=>res.json(await manager.getStudioMergeDraft())));
 app.post('/api/studio/merge-draft', (req,res)=>{
     try{res.json(manager.saveStudioMergeDraft(req.body||{}));}catch(error){sendError(res,error,400);}
@@ -889,6 +895,9 @@ app.delete('/api/studio/merge-draft', (req,res)=>{
     try{res.json(manager.discardStudioMergeDraft());}catch(error){sendError(res,error,400);}
 });
 app.post('/api/studio/queue/preview', asyncRoute(async (req,res)=>res.json(await manager.previewStudioMergeQueue(req.body?.ids))));
+app.post('/api/studio/queue/merge', asyncRoute(async (req,res)=>res.json(await manager.commitStudioMerge({outputLabel:req.body?.outputLabel}))));
+app.post('/api/studio/queue/split/preview', asyncRoute(async (req,res)=>res.json(await manager.previewStudioSplit({id:req.body?.id,splitAfter:req.body?.splitAfter,cuts:req.body?.cuts}))));
+app.post('/api/studio/queue/split', asyncRoute(async (req,res)=>res.json(await manager.commitStudioSplit({id:req.body?.id,splitAfter:req.body?.splitAfter,cuts:req.body?.cuts,labels:req.body?.labels,firstLabel:req.body?.firstLabel,secondLabel:req.body?.secondLabel}))));
 app.get('/api/studio/queue/:id/pages/:index', asyncRoute(async (req,res)=> {
     await streamArchiveEntry(res, await manager.getStudioQueuePage(req.params.id,req.params.index));
 }));
@@ -1754,6 +1763,11 @@ app.post('/api/covers/bulk/jobs/:id/cancel', (req, res) => {
 app.get('/api/covers/kavita/connection', (req, res) => {
     res.json(manager.getKavitaConnectionStatus());
 });
+app.get('/api/covers/kavita/manual-full-scan/status', (req,res) => res.json(manager.kavitaManualFullScanStatus()));
+app.post('/api/covers/kavita/manual-full-scan', asyncRoute(async (req,res) => {
+    try { res.status(202).json(await manager.requestKavitaManualFullScan()); }
+    catch(error){sendError(res,error,error.httpStatus===429?429:400);}
+}));
 app.post('/api/covers/kavita/connection', asyncRoute(async (req, res) => {
     const status = await manager.saveKavitaConnection({ baseUrl: req.body?.baseUrl, apiKey: req.body?.apiKey });
     res.json({ success: true, connection: status });

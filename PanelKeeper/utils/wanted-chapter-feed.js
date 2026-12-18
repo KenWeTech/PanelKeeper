@@ -565,14 +565,18 @@ function makeWantedFeed({db, manager, qcDb=null, now=()=>Date.now()}) {
                 .some(value=>String(value||'').toLocaleLowerCase().includes(q)));
 
             if (modeFilter==='all' && !q && !shown.length && !pendingCount && !brokenCount)continue;
-            const incomingMatchesSearch = arrivals.some(x=>[x.file,x.folder,x.label]
+            const allPending=modeFilter==='incoming' ? classifiedIncoming.filter(file=>!file.matched)
+                : modeFilter==='pending' ? classifiedIncoming.filter(file=>file.matched)
+                : classifiedIncoming;
+            const incomingMatchesSearch=allPending.some(x=>[x.file,x.folder,x.label]
                 .some(value=>String(value||'').toLocaleLowerCase().includes(q)));
             const brokenMatchesSearch=brokenFiles.some(file=>file.toLocaleLowerCase().includes(q));
-            if(!shown.length && !((modeFilter==='all'||modeFilter==='pending'||modeFilter==='incoming')&&pendingCount&&
+            const visibleDownloadCount=modeFilter==='incoming' ? incomingAdditionalCount
+                : modeFilter==='pending' ? pendingReplacementCount : pendingCount;
+            if(!shown.length && !((modeFilter==='all'||modeFilter==='pending'||modeFilter==='incoming')&&visibleDownloadCount&&
                 (!q || incomingMatchesSearch || seriesMatched)) &&
                 !((modeFilter==='all'||modeFilter==='broken')&&brokenCount&&
                 (!q || brokenMatchesSearch || seriesMatched)))continue;
-            const allPending=classifiedIncoming;
             result.push({series,volumeMode,completed:Boolean(state?.completed),scanned:Boolean(state?.last_scanned_at),
                 lastScannedAt:state?.last_scanned_at||null,missingCount:gaps.count,
 
@@ -589,9 +593,10 @@ function makeWantedFeed({db, manager, qcDb=null, now=()=>Date.now()}) {
         summary.pendingLibrary=summary.pending;
         summary.pendingFirstImport=[...mappedAwaitingImport.values()]
             .reduce((total,row)=>total+row.items.length,0);
-        summary.pending=summary.pendingLibrary+summary.pendingFirstImport;
 
-        if (modeFilter === 'all' || modeFilter === 'pending' || modeFilter === 'incoming') {
+        summary.pending=summary.incomingAdditional+summary.pendingFirstImport;
+
+        if (modeFilter === 'all' || modeFilter === 'incoming') {
             for (const mapped of mappedAwaitingImport.values()) {
                 const files=mapped.items;
                 const matchesSeries=mapped.series.toLocaleLowerCase().includes(q);

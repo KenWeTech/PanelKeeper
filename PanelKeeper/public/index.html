@@ -472,7 +472,6 @@
         .studio-queue-row { display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:11px;align-items:center;padding:12px;border:1px solid var(--border);background:var(--panel-2);border-radius:9px; }
         .studio-queue-row .work-title,.studio-queue-row .work-meta{overflow-wrap:anywhere;}
         .studio-queue-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end;}
-        .studio-queue-actions select{width:auto;max-width:200px;min-width:120px;padding:6px 9px;}
         .studio-queue-counter {color:var(--muted);font-size:12px;}
         .studio-queue-toast[hidden]{display:none !important;}
         .studio-queue-toast {position:fixed;bottom:20px;right:20px;z-index:1100;background:var(--panel-3);border:1px solid var(--border);color:var(--text);padding:10px 14px;border-radius:8px;box-shadow:var(--shadow);max-width:min(380px,calc(100vw - 24px));}
@@ -484,6 +483,15 @@
         .studio-merge-draft-page { min-width:0; display:flex; flex-direction:column; gap:7px; padding:9px; border:1px solid var(--border); border-radius:8px; background:var(--panel-2); }
         .studio-merge-draft-page.is-excluded { opacity:.55; }
         .studio-merge-draft-page img { width:100%; height:180px; object-fit:contain; border-radius:5px; background:#090d13; }
+        .studio-split-controls {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0;}
+        .studio-split-controls label,.studio-merge-output-label {min-width:0;display:flex;flex-direction:column;gap:5px;font-weight:600;}
+        .studio-split-controls input,.studio-merge-output-label input {width:100%;min-width:0;box-sizing:border-box;}
+        .studio-split-preview{margin-top:10px;}
+        .studio-split-preview-group{margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:8px;}
+        .studio-split-preview-pages{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
+        .studio-split-preview-page{width:100px;max-width:25%;padding:5px;background:transparent;border:1px solid var(--border);border-radius:6px;cursor:zoom-in;}
+        .studio-split-preview-page img{display:block;width:100%;height:105px;object-fit:contain;}
+        @media(max-width:760px){.studio-split-controls{grid-template-columns:1fr;}}
         .studio-draft-zoom {display:block;width:100%;padding:0;border:0;background:transparent;cursor:zoom-in;}
         .studio-draft-zoom:focus-visible {outline:2px solid var(--accent);outline-offset:3px;}
         .studio-queue-row.is-grouped{border-color:#566b89;}
@@ -495,6 +503,46 @@
         .studio-merge-draft-toolbar .toolbar { flex-wrap:wrap; }
 
         .studio-workspace-preview span { padding:6px 9px; border:1px dashed var(--border); border-radius:7px; font-size:12px; color:var(--muted); }
+
+        #studio .studio-workspace-grid {grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}
+        #studio .studio-workspace-panel {text-align:left;color:var(--text);cursor:pointer;padding:15px;border:1px solid var(--border);min-height:112px;}
+        #studio .studio-workspace-panel.is-active {border-color:var(--accent);background:var(--panel-3);}
+        #studio .studio-workspace-panel:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+        #studio .studio-workspace-panel p {font-size:12px;}
+        #studio .studio-feature-workspace {min-width:0;margin-top:14px;padding:18px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);}
+        #studio .studio-feature-workspace[hidden] {display:none!important;}
+        #studio .studio-workspace-preview-results[hidden] {display:none!important;}
+        #archivePageZoom [hidden] {display:none!important;}
+        #archivePageZoom .archive-zoom-header .toolbar {flex-wrap:wrap;justify-content:flex-end;}
+        #studio #studioMergePreview {max-height:none;overflow:visible;min-height:50vh;margin-top:13px;background:var(--panel);}
+        .kavita-threshold-scan-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+        .kavita-threshold-scan-row input{flex:0 1 150px;min-width:90px;}
+        .kavita-threshold-scan-row button{flex:0 0 auto;}
+        #studio .studio-feature-actions, #studio .studio-queue-toolbar {display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;}
+        #studio .studio-queue-toolbar {margin:6px 0 12px;}
+        #studio .studio-queue-hint {margin-left:auto;font-size:12px;}
+        #studio .studio-queue-row {grid-template-columns:auto minmax(0,1fr) minmax(0,auto);}
+        #studio .studio-queue-actions {max-width:100%;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;}
+        #studio .studio-queue-actions > button {flex:0 0 auto;}
+        #studio[data-mode]:not([data-mode="merge"]) .studio-group-preview {display:none;}
+        #studio .studio-merge-draft-grid {grid-template-columns:repeat(auto-fill,minmax(170px,1fr));}
+        #studio .studio-merge-draft-toolbar label {font-size:12px;display:flex;align-items:center;gap:7px;}
+        #studio .studio-merge-draft-toolbar select {width:auto;min-width:80px;}
+        #studio .studio-split-start {display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:14px;}
+        #studio .studio-split-start label {display:flex;flex-direction:column;gap:4px;font-size:12px;}
+        #studio .studio-split-start input {width:100px;}
+        #studio .studio-split-parts {display:grid;gap:9px;margin:14px 0;}
+        #studio .studio-split-part-row {display:grid;grid-template-columns:140px minmax(100px,1fr) minmax(170px,2fr);gap:12px;align-items:end;border:1px solid var(--border);padding:11px;border-radius:8px;}
+        #studio .studio-split-part-row label {display:flex;flex-direction:column;gap:5px;min-width:0;font-size:12px;}
+        #studio .studio-split-part-row input {width:100%;min-width:0;box-sizing:border-box;}
+        #studio .studio-split-preview-pages {display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;}
+        #studio .studio-split-preview-page {width:100%;max-width:none;}
+        #studio .studio-split-preview-page img {height:145px;}
+        #studio .studio-split-preview-group summary {cursor:pointer;font-weight:650;}
+        @media(max-width:980px){#studio .studio-queue-row {grid-template-columns:auto minmax(0,1fr);}#studio .studio-queue-actions {grid-column:2;justify-content:flex-end;}}
+        @media(max-width:730px){#studio .studio-workspace-grid{grid-template-columns:1fr;}#studio .studio-workspace-panel{min-height:0;padding:12px;}
+            #studio .studio-feature-workspace{padding:12px;}#studio .studio-split-part-row{grid-template-columns:1fr;gap:7px;}
+            #studio .studio-queue-hint{width:100%;margin-left:0;}#studio .studio-queue-actions{grid-column:1/-1;}}
         .studio-blacklist-modal-content { width:min(1060px,96vw); max-height:90dvh; overflow:hidden; display:flex; flex-direction:column; }
         .studio-blacklist-header { flex:0 0 auto; display:grid; grid-template-columns:minmax(0,1fr) max-content; grid-template-areas:"title actions" "summary summary"; gap:8px 10px; align-items:start; padding-bottom:12px; border-bottom:1px solid var(--border); }
         .studio-blacklist-header > h2 {grid-area:title;min-width:0;margin:0;overflow-wrap:anywhere;}
@@ -570,6 +618,14 @@
         .archive-zoom-content {flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;align-items:flex-start;justify-content:center;padding:12px;border:1px solid var(--border);background:#07090d;}
         #archiveZoomImage {display:block;max-width:100%;width:auto;height:auto;object-fit:contain;margin:auto;cursor:zoom-in;}
         #archivePageZoom.zoom-original #archiveZoomImage {max-width:none;cursor:zoom-out;}
+        #archivePageZoom .archive-zoom-content.stream-view{justify-content:center;}
+        .archive-zoom-continuous{width:min(100%,1200px);max-width:100%;display:flex;flex-direction:column;gap:8px;align-items:center;padding-bottom:24px;min-width:0;}
+        .archive-zoom-continuous[hidden]{display:none!important;}
+        .archive-zoom-continuous figure{width:100%;min-width:0;margin:0;text-align:center;}
+        .archive-zoom-continuous img{width:auto;max-width:100%;height:auto;display:block;margin:0 auto;cursor:zoom-in;background:#0a0c0e;}
+        #archivePageZoom.zoom-original .archive-zoom-continuous{width:max-content;max-width:none;}
+        #archivePageZoom.zoom-original .archive-zoom-continuous img{max-width:none;cursor:zoom-out;}
+        .archive-zoom-continuous figcaption{color:var(--muted);font-size:11px;line-height:1.5;padding:5px;overflow-wrap:anywhere;}
         #archivePageZoom.zoom-original .archive-zoom-content {justify-content:flex-start;}
         @media(max-width:640px){.archive-zoom-header{padding:calc(9px + env(safe-area-inset-top)) 10px 9px;}.archive-zoom-content{padding:7px;}}
         .archive-page-image { display:block; width:100%; height:auto; max-height:none; object-fit:contain; background:#05070a; border-radius:7px; }
@@ -1108,34 +1164,65 @@
         <section id="studio" class="view">
             <div class="card studio-workspace">
                 <div class="section-title studio-main-header">
-                    <div><h2>Studio <span class="tag">Beta</span></h2><p class="muted">Prepare a merge with existing chapters. Image Blacklist and Whitelist remain available; Split and advanced editing are planned.</p></div>
+                    <div><h2>Studio <span class="tag">Beta</span></h2><p class="muted">Merge or split queued chapters into new CBZ files. Your original chapters remain unchanged. Page Editing is planned.</p></div>
                     <div class="studio-main-actions"><button type="button" class="secondary" onclick="openStudioBlacklist()">Image Blacklist</button><button type="button" class="secondary" onclick="openStudioWhitelist()">Image Whitelist</button></div>
                 </div>
-                <div class="studio-workspace-grid">
-                    <section class="studio-workspace-panel" aria-labelledby="studioMergeHeading">
-                        <div class="studio-mode-heading"><h3 id="studioMergeHeading">Merge Chapters</h3><span class="tag">Preview</span></div>
-                        <p class="muted">Queue chapters, group them, inspect the combined page list and arrange source files before merging. Preview never changes the originals.</p>
-                        <div class="studio-workspace-preview" aria-hidden="true"><span>Queue</span><span>Group</span><span>Arrange sources</span><span>Preview</span></div>
-                    </section>
-                    <section class="studio-workspace-panel" aria-labelledby="studioPagesHeading">
-                        <div class="studio-mode-heading"><h3 id="studioPagesHeading">Page Editing</h3><span class="tag">Coming Soon</span></div>
-                        <p class="muted">Edit and reorder pages, remove sections from long images, and preview changes before saving.</p>
-                        <div class="studio-workspace-preview" aria-hidden="true"><span>Inspect</span><span>Crop</span><span>Preview</span></div>
-                    </section>
+                <div class="studio-workspace-grid" role="tablist" aria-label="Studio workspaces">
+                    <button type="button" class="studio-workspace-panel is-active" id="studioModeMerge" role="tab" aria-selected="true" aria-controls="studioMergePanel" onclick="setStudioWorkspace('merge')">
+                        <div class="studio-mode-heading"><h3>Merge Chapters</h3><span class="tag">Create CBZ</span></div>
+                        <p class="muted">Group chapters, arrange pages, then preview and create the merged CBZ.</p>
+                    </button>
+                    <button type="button" class="studio-workspace-panel" id="studioModeSplit" role="tab" aria-selected="false" aria-controls="studioSplitPanel" onclick="setStudioWorkspace('split')">
+                        <div class="studio-mode-heading"><h3>Split Chapters</h3><span class="tag">Create CBZs</span></div>
+                        <p class="muted">Split a chapter or volume into 2–24 individually named CBZs.</p>
+                    </button>
+                    <button type="button" class="studio-workspace-panel" id="studioModeCrop" role="tab" aria-selected="false" aria-controls="studioCropPanel" onclick="setStudioWorkspace('crop')">
+                        <div class="studio-mode-heading"><h3>Crop Pages</h3><span class="tag">Coming Soon</span></div>
+                        <p class="muted">Page region cropping and editing workspace.</p>
+                    </button>
                 </div>
                 <section class="studio-workspace-empty" id="studioWorkQueue" aria-labelledby="studioWorkspaceHeading">
                     <div class="studio-mode-heading"><h3 id="studioWorkspaceHeading">Studio Work Queue</h3><span id="studioQueueCount" class="pill">0</span></div>
-                    <div class="toolbar">
+                    <div class="studio-queue-toolbar">
                         <button type="button" class="secondary small-button" onclick="refreshStudioView()">Refresh</button>
                         <button type="button" class="secondary small-button" onclick="selectStudioQueueShown(true)">Select shown</button>
-                        <button type="button" class="secondary small-button" onclick="selectStudioQueueShown(false)">Clear selection</button>
-                        <button type="button" class="secondary small-button" onclick="groupSelectedStudioQueue()">Group for Merge</button>
-                        <button type="button" class="primary small-button" onclick="previewSelectedStudioMerge()">Preview Merge</button>
-                        <button type="button" class="secondary small-button" onclick="ungroupSelectedStudioQueue()">Ungroup</button>
+                        <button type="button" class="secondary small-button" onclick="selectStudioQueueShown(false)">Clear shown</button>
+                        <button type="button" class="secondary small-button" onclick="clearAllStudioQueueSelection()">Clear all selections</button>
+                        <span class="muted studio-queue-hint">Select chapters for the active workspace.</span>
                     </div>
                     <div id="studioQueueList" class="work-list"><div class="empty">No chapters queued. Open a chapter in the Library page viewer and choose Send to Studio.</div></div>
-                    <div id="studioMergePreview" class="studio-workspace-preview-results" hidden aria-live="polite"></div>
                     <div class="pagination"><span id="studioQueueSummary" class="muted">0 chapters queued</span><div class="right"><button type="button" class="secondary small-button" id="studioQueuePrevious" onclick="changeStudioQueuePage(-1)">Previous</button><span id="studioQueuePageNumber" class="muted">1 / 1</span><button type="button" class="secondary small-button" id="studioQueueNext" onclick="changeStudioQueuePage(1)">Next</button></div></div>
+                </section>
+                <section id="studioMergePanel" class="studio-feature-workspace" role="tabpanel" aria-labelledby="studioModeMerge">
+                    <div class="studio-mode-heading"><h3>Merge Chapters</h3><span class="tag">Read-only draft</span></div>
+                    <div class="studio-feature-actions">
+                        <button type="button" class="secondary small-button" onclick="groupSelectedStudioQueue()">Group selected</button>
+                        <button type="button" class="secondary small-button" onclick="ungroupSelectedStudioQueue()">Ungroup</button>
+                        <button type="button" class="secondary small-button" onclick="openSelectedStudioMergeGroup()">Open selected group</button>
+                        <button type="button" class="secondary small-button" onclick="loadSelectedStudioMergeDraft()">Arrange Pages</button>
+                        <button type="button" class="primary small-button" onclick="previewSelectedStudioMerge()">Preview Merge</button>
+                        <button type="button" class="secondary small-button" id="studioMergeClearButton" onclick="clearStudioMergeWorkspace()" disabled>Clear Merge</button>
+                    </div>
+                    <div id="studioMergePreview" class="studio-workspace-preview-results" hidden aria-live="polite"></div>
+                </section>
+                <section id="studioSplitPanel" class="studio-feature-workspace" role="tabpanel" aria-labelledby="studioModeSplit" hidden>
+                    <div class="studio-mode-heading"><h3>Split Chapters</h3><span class="tag">2–24 outputs</span></div>
+                    <p class="field-help">Select one queued CBZ or volume. The original stays intact; each output needs a distinct chapter label.</p>
+                    <div class="studio-split-start">
+                        <button type="button" class="secondary small-button" onclick="loadStudioSplitSource()">Load selected chapter</button>
+                        <label>Number of output chapters <input id="studioSplitCount" type="number" min="2" max="24" value="2" step="1" onchange="changeStudioSplitCount()"></label>
+                        <span id="studioSplitSourceSummary" class="muted">Choose a queued chapter to begin.</span>
+                    </div>
+                    <div id="studioSplitPartsRows" class="studio-split-parts"></div>
+                    <div class="studio-feature-actions">
+                        <button type="button" class="secondary small-button" onclick="previewStudioSplitSelection()">Preview Split</button>
+                        <button class="primary small-button" type="button" id="studioSplitCommit" onclick="commitStudioSplitSelection()">Create Split CBZs</button>
+                    </div>
+                    <div id="studioSplitPreview" class="studio-split-preview" aria-live="polite"></div>
+                </section>
+                <section id="studioCropPanel" class="studio-feature-workspace" role="tabpanel" aria-labelledby="studioModeCrop" hidden>
+                    <div class="studio-mode-heading"><h3>Crop Pages</h3><span class="tag">Coming Soon</span></div>
+                    <p class="muted">Page region editing is planned. No image is modified in this workspace.</p>
                 </section>
             </div>
         </section>
@@ -1662,7 +1749,7 @@
                     <div class="field"><div class="toggle-row"><input id="kavitaRescanImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanImports')"><div><label for="kavitaRescanImports">Chapter imports</label><div class="field-help">Scan new chapter imports in Kavita. Useful when Kavita's folder watching is disabled.</div></div></div></div>
                 </div>
                 <div class="toggle-row" style="margin-top:10px"><input id="kavitaRescanUseLibraryForImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanUseLibraryForImports')"><div><label for="kavitaRescanUseLibraryForImports">Use one Kavita library scan for larger chapter-import batches</label><div class="field-help">Off by default. Groups imported manga in the same Kavita library; edits and cover changes still request forced series scans.</div></div></div>
-                <div class="field" style="margin-top:10px"><label for="kavitaRescanLibraryThreshold">Imported series before using a library scan</label><input id="kavitaRescanLibraryThreshold" type="number" min="3" max="250" step="1" onchange="saveKavitaRescanPreference('kavitaRescanLibraryThreshold')"><div class="field-help">Default: 4 series in one Kavita library. This setting applies only when the batch option is enabled.</div></div>
+                <div class="field" style="margin-top:10px"><label for="kavitaRescanLibraryThreshold">Imported series before using a library scan</label><div class="kavita-threshold-scan-row"><input id="kavitaRescanLibraryThreshold" type="number" min="3" max="250" step="1" onchange="saveKavitaRescanPreference('kavitaRescanLibraryThreshold')"><button type="button" class="secondary small-button" id="kavitaManualFullScanButton" onclick="requestManualKavitaFullScan()" disabled>Full Kavita Rescan</button></div><div class="field-help">Default: 4 series in one Kavita library. This setting applies only when the batch option is enabled.</div><div id="kavitaManualFullScanStatus" class="field-help" aria-live="polite"></div></div>
                 <div id="kavitaRescanStatus" class="field-help" aria-live="polite"></div>
             </div>
 
@@ -1779,8 +1866,8 @@
     </div>
 
     <div id="archivePageZoom" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Expanded chapter page">
-        <div class="archive-zoom-header"><span id="archiveZoomName">Chapter page</span><div class="toolbar"><button type="button" class="secondary small-button" id="archiveZoomScale" onclick="toggleArchivePageZoomScale()">Actual Size</button><button type="button" class="secondary small-button" onclick="closeArchivePageZoom()">Close</button></div></div>
-        <div class="archive-zoom-content" id="archiveZoomScroll"><img id="archiveZoomImage" alt="Expanded chapter page" src="" decoding="async"></div>
+        <div class="archive-zoom-header"><span id="archiveZoomName">Chapter page</span><div class="toolbar"><span id="archiveZoomSequenceStatus" class="muted" hidden></span><button type="button" class="secondary small-button" id="archiveZoomPrevious" onclick="changeArchiveZoomSequence(-1)" hidden aria-label="Previous preview page">Previous</button><button type="button" class="secondary small-button" id="archiveZoomNext" onclick="changeArchiveZoomSequence(1)" hidden aria-label="Next preview page">Next</button><button type="button" class="secondary small-button" id="archiveZoomScale" onclick="toggleArchivePageZoomScale()">Actual Size</button><button type="button" class="secondary small-button" onclick="closeArchivePageZoom()">Close</button></div></div>
+        <div class="archive-zoom-content" id="archiveZoomScroll"><img id="archiveZoomImage" alt="Expanded chapter page" src="" decoding="async"><div id="archiveZoomContinuous" class="archive-zoom-continuous" hidden></div></div>
     </div>
 
     <div id="kavitaAutoCoverDefaultsModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="kavitaAutoCoverDefaultsHeading">
@@ -1875,6 +1962,7 @@
         const selectedStudioQueueIds = new Set();
         let studioQueuePage = 0;
         let studioQueueRows = [];
+        let studioQueueLoadToken = 0;
         let studioQueueToastTimer = null;
         let libraryCatalogPollHandle = null;
         let libraryCatalogJobId = null;
@@ -3144,7 +3232,7 @@
                 const action=key.slice(7);
                 const actions={
                     'identical_download_archived':'Identical download',
-                    'incomplete_download_archived':'Incomplete download',
+                    'incomplete_download_archived':'Unimported download copy',
                     'qc_duplicate_archived':'Duplicate chapter',
                     'library_copy_archived_for_upgrade':'Previous chapter version',
                     'conflict_losing_copy_archived':'Conflict losing copy',
@@ -3162,7 +3250,7 @@
                 'loose-chapter-cbz':'Loose pages → CBZ backup',
                 'loose-source':'Loose chapter source backup', 'pre-edit':'Pre-edit backup',
                 'edited-version':'Edited version','archived':'Archived chapter',
-                'identical-download':'Identical download','incomplete-download':'Incomplete download'
+                'identical-download':'Identical download','incomplete-download':'Unimported download copy'
             };
             return labels[kind]||kind.replace(/[-_]/g,' ');
         }
@@ -3207,7 +3295,7 @@
         function recoverySourceLabel(item) {
             const labels = {
                 attention_file_removed:'Moved from Attention', library_copy_archived_for_upgrade:'Previous version replaced by upgrade',
-                identical_download_archived:'Identical downloaded copy', incomplete_download_archived:'Incomplete downloaded copy',
+                identical_download_archived:'Identical downloaded copy', incomplete_download_archived:'Unimported download copy',
                 library_chapter_removed:'Removed in Manage Library', conflict_losing_copy_archived:'Conflict losing copy',
                 qc_duplicate_archived:'QC duplicate copy', displaced_for_restore:'Displaced during restoration',
                 edited_version_archived_for_restore:'Edited copy before restoration',
@@ -3249,6 +3337,13 @@
             return labels.map(([label,cls])=>` <span class="tag ${cls}">${escapeHTML(label)}</span>`).join('');
         }
         function recoveryReason(item) {
+
+            if(item.recovery_action==='incomplete_download_archived' || item.recovery_kind==='incomplete-download') {
+                const recorded=String(item.recovery_reason||'').trim();
+                if(!recorded || /^Incomplete download archived:\s*the library chapter already contains all downloaded images in order\.?$/i.test(recorded))
+                    return 'Not imported: the library chapter already contains every image from this download, in the same order.';
+                return recorded;
+            }
             if(item.recovery_action==='attention_file_removed' && item.origin_issue_kind) {
                 const kind=recoveryIssueLabel(item.origin_issue_kind);
                 const detail=String(item.origin_issue_reason||'').trim();
@@ -3318,7 +3413,66 @@
         }
 
         let archiveZoomReturnFocus=null;
+        let archiveZoomSequence=[];
+        let archiveZoomSequenceIndex=0;
+        function updateArchiveZoomSequenceControls() {
+            const visible=archiveZoomSequence.length>1;
+            for(const id of ['archiveZoomPrevious','archiveZoomNext','archiveZoomSequenceStatus']) $(id).hidden=!visible;
+            if(!visible)return;
+            $('archiveZoomPrevious').disabled=archiveZoomSequenceIndex===0;
+            $('archiveZoomNext').disabled=archiveZoomSequenceIndex===archiveZoomSequence.length-1;
+            $('archiveZoomSequenceStatus').textContent=`${archiveZoomSequenceIndex+1} / ${archiveZoomSequence.length}`;
+        }
+        function changeArchiveZoomSequence(direction) {
+            const next=archiveZoomSequenceIndex+Number(direction);
+            if(next<0||next>=archiveZoomSequence.length)return;
+            archiveZoomSequenceIndex=next;
+            const page=archiveZoomSequence[next];
+            $('archiveZoomImage').src=page.url;
+            $('archiveZoomImage').alt=page.title;
+            $('archiveZoomName').textContent=page.title;
+            $('archivePageZoom').classList.remove('zoom-original');
+            $('archiveZoomScale').textContent='Actual Size';
+            $('archiveZoomScroll').scrollTop=0;$('archiveZoomScroll').scrollLeft=0;
+            updateArchiveZoomSequenceControls();
+        }
+        function openArchivePageZoomSequence(pages,startAt=0) {
+            if(!pages.length)return studioQueueNotice('Include at least one previewable page.');
+            const index=Math.max(0,Math.min(Number(startAt)||0,pages.length-1));
+            openArchivePageZoomUrl(pages[index].url,pages[index].title);
+            archiveZoomSequence=pages.map(page=>({...page}));
+            archiveZoomSequenceIndex=index;
+            updateArchiveZoomSequenceControls();
+        }
+        function openArchivePageZoomContinuous(pages,startAt=0) {
+            if(!pages.length)return studioQueueNotice('Include at least one previewable page.');
+            const first=pages[0];
+            openArchivePageZoomUrl(first.url,`${pages.length} pages · Continuous preview`);
+            const stream=$('archiveZoomContinuous');
+            stream.replaceChildren();
+            const scroll=$('archiveZoomScroll');
+            scroll.classList.add('stream-view');
+            $('archiveZoomImage').hidden=true;
+            $('archiveZoomImage').removeAttribute('src');
+            for(let index=0;index<pages.length;index++){
+                const page=pages[index];
+                const figure=document.createElement('figure');
+                const image=document.createElement('img');
+                image.loading='lazy';image.decoding='async';image.src=page.url;image.alt=page.title;
+                const caption=document.createElement('figcaption');caption.textContent=page.title;
+                figure.append(image,caption);stream.append(figure);
+            }
+            stream.hidden=false;
+            const start=Math.max(0,Math.min(Number(startAt)||0,pages.length-1));
+            if(start>0)requestAnimationFrame(()=>stream.children[start]?.scrollIntoView({block:'start'}));
+        }
         function openArchivePageZoomUrl(url,name='Chapter page',opener=null) {
+            archiveZoomSequence=[];archiveZoomSequenceIndex=0;
+            updateArchiveZoomSequenceControls();
+            const stream=$('archiveZoomContinuous');
+            stream.hidden=true;stream.replaceChildren();
+            $('archiveZoomImage').hidden=false;
+            $('archiveZoomScroll').classList.remove('stream-view');
             const overlay=$('archivePageZoom');
             archiveZoomReturnFocus=opener||document.activeElement;
             $('archiveZoomImage').src=url;
@@ -3341,6 +3495,7 @@
             const page=studioMergeDraft?.pages[index];
             if (!page?.previewable) return;
             const url=`/api/studio/queue/${Number(page.sourceId)}/pages/${Number(page.entryIndex)}`;
+            if(page.included){openStudioMergePreviewViewer(index);return;}
             openArchivePageZoomUrl(url,`${page.filename} · ${page.name}`,opener);
         }
         function toggleArchivePageZoomScale() {
@@ -3348,13 +3503,19 @@
             if (!overlay.classList.contains('open')) return;
             const actual=overlay.classList.toggle('zoom-original');
             $('archiveZoomScale').textContent=actual?'Fit to Width':'Actual Size';
-            $('archiveZoomScroll').scrollTop=0;$('archiveZoomScroll').scrollLeft=0;
+            if($('archiveZoomContinuous').hidden)$('archiveZoomScroll').scrollTop=0;
+            $('archiveZoomScroll').scrollLeft=0;
         }
         function closeArchivePageZoom() {
             const overlay=$('archivePageZoom');
             if (!overlay.classList.contains('open')) return;
             overlay.classList.remove('open','zoom-original');overlay.setAttribute('aria-hidden','true');
             $('archiveZoomImage').removeAttribute('src');
+            $('archiveZoomImage').hidden=false;
+            const stream=$('archiveZoomContinuous');stream.hidden=true;stream.replaceChildren();
+            $('archiveZoomScroll').classList.remove('stream-view');
+            archiveZoomSequence=[];archiveZoomSequenceIndex=0;
+            updateArchiveZoomSequenceControls();
             if (archiveZoomReturnFocus?.isConnected) archiveZoomReturnFocus.focus();
             else if($('archiveEditorModal').classList.contains('open')) $('archiveEditorModal').querySelector('.archive-editor-header-actions button:last-child')?.focus();
             archiveZoomReturnFocus=null;
@@ -3396,7 +3557,7 @@
             document.body.style.overflow = 'hidden';
             $('archiveEditorTitle').textContent = archiveEditorTitle();
             $('archiveEditorMeta').textContent = 'Loading archive page list…';
-            $('archiveEditorHelp').textContent = options.readOnly ? 'Studio · Read-only inspection. This viewer cannot move, delete, reorder, or save pages in the original CBZ. Use Merge Preview to arrange a temporary draft.' : kind === 'qc' ? `Read-only QC inspection · ${(options.issues || []).map(friendlyIssue).join(' · ') || 'Current chapter pages'}` : kind === 'recovery'
+            $('archiveEditorHelp').textContent = options.readOnly ? 'Studio · Read-only CBZ inspection. Page blacklist/whitelist actions are available; deleting, reordering and saving pages are disabled. Use the Merge workspace to arrange a draft.' : kind === 'qc' ? `Read-only QC inspection · ${(options.issues || []).map(friendlyIssue).join(' · ') || 'Current chapter pages'}` : kind === 'recovery'
                 ? 'Recovery is read-only. Preview pages here, or restore the CBZ to edit it elsewhere.'
                 : kind === 'library'
                     ? 'You are editing this live library chapter. Page deletion and reordering change the manga file itself. The PanelKeeper-managed cover is protected.'
@@ -3576,7 +3737,7 @@
                     ${(!state.readOnly && state.kind === 'issue' && (pageFindings.some(f => ['blank','duplicate'].includes(f.type) || (f.type === 'blacklisted' && f.removable)) || matches.length) && !page.managedCover) ? `<div class="archive-page-choice"><label><input type="checkbox" class="queue-check" ${state.removalChoices.has(Number(page.entryIndex)) ? 'checked' : ''} onchange="toggleAttentionRemovalPage(${Number(page.entryIndex)}, this.checked)"> Select this page for removal</label></div>` : ''}
                     ${matches.length ? `<div class="archive-page-finding source"><strong>Matching earlier page</strong> · This page matches duplicate ${matches.map(n => `page ${n}`).join(', ')}. The duplicate page is flagged separately. ${matches.map(n => `<button class="secondary small-button" onclick="jumpToArchiveFinding(${Number(state.pages[n - 1].entryIndex)})">Go to page ${n}</button>`).join(' ')}</div>` : ''}
                     ${pageFindings.map(finding => `<div class="archive-page-finding ${['broken','unverified'].includes(finding.type) ? 'bad' : ''}"><strong>${escapeHTML(finding.label)}</strong> · ${escapeHTML(finding.detail)}${finding.type === 'duplicate' && finding.relatedEntryIndex != null ? ` <button class="secondary small-button" onclick="jumpToArchiveFinding(${Number(finding.relatedEntryIndex)})">View matching page ${finding.relatedPageNumber || (state.pages.findIndex(p => Number(p.entryIndex) === Number(finding.relatedEntryIndex)) + 1)}</button>` : ''}${state.kind === 'qc' || state.readOnly ? '' : finding.reviewRequired ? (finding.removable ? ' · Select to confirm removal' : ' · Review only') : finding.removable ? ' · Verified removal candidate' : ' · Review before removal'}${!state.readOnly && state.kind === 'issue' && ['blank','duplicate','broken','unverified'].includes(finding.type) ? ` <button class="ghost small-button" onclick="markAttentionFindingFine(${Number(finding.entryIndex)}, '${finding.type}')">Mark Fine</button>` : ''}</div>`).join('')}
-                    ${!state.readOnly && !page.managedCover && page.previewable ? `<div class="archive-page-actions"><button class="secondary small-button" type="button" onclick="blacklistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy ? 'disabled':''}>Add to Blacklist</button><button class="secondary small-button" type="button" onclick="whitelistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy ? 'disabled':''}>Add to Whitelist</button></div>` : ''}
+                    ${!page.managedCover && page.previewable && ['.jpg','.jpeg','.png','.webp','.gif','.avif','.bmp'].includes(page.extension) ? `<div class="archive-page-actions"><button class="secondary small-button" type="button" onclick="blacklistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy || state.dirty ? 'disabled':''}>Add to Blacklist</button><button class="secondary small-button" type="button" onclick="whitelistArchiveEditorPage(${Number(page.entryIndex)})" ${state.busy || state.dirty ? 'disabled':''}>Add to Whitelist</button></div>` : ''}
                     ${state.readOnly || ['recovery','qc'].includes(state.kind) ? '' : page.managedCover ? '<div class="archive-page-lock">This image is controlled by the Chapter Covers rule.</div>' : `<div class="archive-page-actions"><button class="secondary small-button" onclick="moveArchivePage(${index}, -1)" ${normalPages.indexOf(page) <= 0 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} up">↑ Up</button><button class="secondary small-button" onclick="moveArchivePage(${index}, 1)" ${normalPages.indexOf(page) === normalPages.length - 1 || state.busy ? 'disabled' : ''} aria-label="Move page ${index + 1} down">↓ Down</button><button class="danger small-button" onclick="deleteArchiveEditorPage(${index})" ${state.busy || state.dirty || normalPages.length <= 1 ? 'disabled' : ''}>Delete Page</button></div>`}
                 </article>`;
             }).join('') : '<div class="empty">No recognized image pages were found in this CBZ.</div>';
@@ -3615,7 +3776,7 @@
         }
         async function blacklistArchiveEditorPage(entryIndex) {
             const state=archiveEditorState;
-            if (!state || state.readOnly || state.busy || state.dirty) {await notifyDialog('Save or discard page order changes before blacklisting.','Studio');return;}
+            if (!state || state.busy || state.dirty) {await notifyDialog('Save or discard page order changes before blacklisting.','Studio');return;}
             const added = await addPageToStudioBlacklist({kind:state.kind === 'qc' ? 'library' : state.kind,id:state.id,entryIndex});
             if (added && archiveEditorState === state && ['qc','issue'].includes(state.kind)) {
                 state.findingsStatus = 'loading';
@@ -3640,7 +3801,7 @@
         }
         async function whitelistArchiveEditorPage(entryIndex) {
             const state = archiveEditorState;
-            if (!state || state.readOnly || state.busy || state.dirty) {
+            if (!state || state.busy || state.dirty) {
                 await notifyDialog('Save or discard page order changes before whitelisting.','Studio');return;
             }
             const added=await addPageToStudioWhitelist({kind:state.kind === 'qc' ? 'library' : state.kind,id:state.id,entryIndex});
@@ -3780,6 +3941,48 @@
             const id=state.kind==='qc' ? state.filePath : state.id;
             await addStudioQueueFromSource(state.kind,id);
         }
+        let studioActiveWorkspace='merge';
+        function setStudioWorkspace(mode) {
+            if(!['merge','split','crop'].includes(mode)) mode='merge';
+            studioActiveWorkspace=mode;
+            $('studio').dataset.mode=mode;
+            for(const name of ['merge','split','crop']) {
+                const current=name===mode;
+                const cap=name[0].toUpperCase()+name.slice(1);
+                $('studioMode'+cap).classList.toggle('is-active',current);
+                $('studioMode'+cap).setAttribute('aria-selected',String(current));
+                $('studio'+cap+'Panel').hidden=!current;
+            }
+            try{localStorage.setItem('pk-studio-workspace',mode);}catch{}
+        }
+        let studioMergeHideExcluded=false;
+        let studioMergePageSize=96;
+        function setStudioMergeHideExcluded(value) {
+            studioMergeHideExcluded=Boolean(value);
+            if(studioMergeDraft)studioMergeDraft.page=0;
+            renderStudioMergeDraft();
+        }
+        function setStudioMergePageSize(value) {
+            const size=Number(value);
+            if(![48,96,192,1200].includes(size))return;
+            studioMergePageSize=size;
+            if(studioMergeDraft)studioMergeDraft.page=0;
+            renderStudioMergeDraft();
+        }
+        function openStudioMergePreviewViewer(startSourcePageIndex=null) {
+            if(!studioMergeDraft)return studioQueueNotice('Prepare a merge draft first.');
+            const entries=studioMergeDraft.pages.map((page,index)=>({...page,index})).filter(page=>page.included);
+            if(!entries.length)return studioQueueNotice('Include at least one page to preview.');
+            const previewable=entries.filter(page=>page.previewable);
+            if(previewable.length!==entries.length)return studioQueueNotice('A selected page cannot be previewed. Remove or repair unsupported pages before creating a merged CBZ.');
+            const pages=previewable.map((page,index)=>({
+                url:`/api/studio/queue/${Number(page.sourceId)}/pages/${Number(page.entryIndex)}`,
+                title:`Merge preview ${index+1} of ${previewable.length} · ${page.filename} · ${page.name}`,
+                sourceIndex:page.index
+            }));
+            const selected=pages.findIndex(page=>page.sourceIndex===startSourcePageIndex);
+            openArchivePageZoomContinuous(pages,selected<0?0:selected);
+        }
         let studioMergeDraft = null;
         let studioMergeDraftLoaded=false;
         let studioDraftRevision=0;
@@ -3791,12 +3994,17 @@
             studioDraftRevision=Math.max(Date.now(),studioDraftRevision+1);
             const payload={ids:draft.ids,pages:draft.pages.map(p=>[
                 p.sourceId,p.entryIndex,Boolean(p.included)?1:0
-            ]),page:draft.page,revision:studioDraftRevision};
+            ]),page:draft.page,revision:studioDraftRevision,outputLabel:draft.outputLabel||''};
 
             studioDraftSaveInFlight=fetch('/api/studio/merge-draft',{method:'POST',credentials:'same-origin',
                 headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),keepalive:true})
-                .then(async response=>{if(!response.ok){const result=await response.json().catch(()=>({}));throw new Error(result.error||'Could not save merge draft.');}})
-                .catch(error=>studioQueueNotice(`Studio draft not saved: ${error.message}`));
+                .then(async response=>{
+                    const result=await response.json().catch(()=>({}));
+                    if(!response.ok)throw new Error(result.error||'Could not save merge draft.');
+                    if(result.saved===false)throw new Error('A newer draft was saved; refresh Studio before committing.');
+                    return {ok:true};
+                })
+                .catch(error=>{studioQueueNotice(`Studio draft not saved: ${error.message}`);return {ok:false};});
         }
         async function restoreStudioMergeDraft({refresh=false}={}) {
             if(!refresh && studioMergeDraft)return;
@@ -3806,6 +4014,7 @@
                     studioMergeDraft={...result.draft,original:(result.draft.original||result.draft.pages).map(p=>({...p}))};
                     selectedStudioQueueIds.clear();
                     for(const id of studioMergeDraft.ids)selectedStudioQueueIds.add(id);
+                    updateStudioQueueSelectionSummary();
                     document.querySelectorAll('#studioQueueList input[type="checkbox"]').forEach(input=>{
                         const row=input.closest('[data-studio-item]');
                         if(row)input.checked=selectedStudioQueueIds.has(Number(row.dataset.studioItem));
@@ -3816,29 +4025,173 @@
             }catch(error){studioQueueNotice(`Could not restore Studio draft: ${error.message}`);}
         }
         function renderStudioMergeDraft() {
-            const draft=studioMergeDraft, target=$('studioMergePreview');
-            if(!draft) {target.hidden=true;target.replaceChildren();return;}
+            const draft=studioMergeDraft,target=$('studioMergePreview');
+            $('studioMergeClearButton').disabled=!draft;
+            if(!draft){target.hidden=true;target.replaceChildren();return;}
             target.hidden=false;
             const included=draft.pages.filter(page=>page.included).length;
-            const pagesPerView=36, pageTotal=Math.max(1,Math.ceil(draft.pages.length/pagesPerView));
-            draft.page=Math.min(draft.page,pageTotal-1);
-            const start=draft.page*pagesPerView;
+            const visible=draft.pages.map((page,index)=>({...page,index})).filter(page=>!studioMergeHideExcluded||page.included);
+            const pageCount=Math.max(1,Math.ceil(visible.length/studioMergePageSize));
+            draft.page=Math.max(0,Math.min(draft.page,pageCount-1));
+            const start=draft.page*studioMergePageSize;
             target.innerHTML=`<h3>${escapeHTML(draft.series)} · Merge draft</h3>
-                <p class="field-help">Preview only — changes below affect this temporary draft, not any original CBZ. Page order is across the selected chapter sources. No merge file is written.</p>
+                <div class="studio-merge-draft-toolbar"><label class="studio-merge-output-label">New merged chapter label
+                    <input id="studioMergeOutputLabel" type="text" placeholder="e.g. 12.1" value="${escapeHTML(draft.outputLabel||'')}" onchange="setStudioMergeOutputLabel(this.value)"></label>
+                    <button class="primary small-button" type="button" id="studioMergeCommit" onclick="commitStudioMergeDraft()">Create Merged CBZ</button></div>
                 <div class="studio-merge-draft-toolbar"><strong>${included.toLocaleString()} included / ${draft.pages.length.toLocaleString()} total pages</strong>
-                    <div class="toolbar"><button type="button" class="secondary small-button" onclick="resetStudioMergeDraft()">Reset draft</button>
-                    <button type="button" class="secondary small-button" onclick="changeStudioMergeDraftPage(-1)" ${draft.page===0?'disabled':''}>Previous</button>
-                    <span class="muted">${draft.page+1} / ${pageTotal}</span><button type="button" class="secondary small-button" onclick="changeStudioMergeDraftPage(1)" ${draft.page>=pageTotal-1?'disabled':''}>Next</button></div></div>
-                <div class="studio-merge-draft-grid">${draft.pages.slice(start,start+pagesPerView).map((page,local)=>{
-                    const index=start+local;
-                    const url=`/api/studio/queue/${Number(page.sourceId)}/pages/${Number(page.entryIndex)}`;
+                    <div class="toolbar">
+                        <label><input type="checkbox" ${studioMergeHideExcluded?'checked':''} onchange="setStudioMergeHideExcluded(this.checked)"> Hide deselected pages</label>
+                        <label>Show <select aria-label="Merge pages per view" onchange="setStudioMergePageSize(this.value)">
+                            ${[48,96,192,1200].map(n=>`<option value="${n}" ${studioMergePageSize===n?'selected':''}>${n===1200?'All':n}</option>`).join('')}
+                        </select> pages</label>
+                        <button type="button" class="secondary small-button" onclick="resetStudioMergeDraft()">Reset draft</button>
+                        <button type="button" class="secondary small-button" onclick="openStudioMergePreviewViewer()">Preview included pages</button>
+                        <button type="button" class="secondary small-button" onclick="changeStudioMergeDraftPage(-1)" ${draft.page===0?'disabled':''}>Previous</button>
+                        <span class="muted">${draft.page+1} / ${pageCount}</span>
+                        <button type="button" class="secondary small-button" onclick="changeStudioMergeDraftPage(1)" ${draft.page>=pageCount-1?'disabled':''}>Next</button>
+                    </div></div>
+                <div class="studio-merge-draft-grid">${visible.slice(start,start+studioMergePageSize).map(page=>{
+                    const index=page.index, url=`/api/studio/queue/${Number(page.sourceId)}/pages/${Number(page.entryIndex)}`;
+                    const canMovePrev=studioMergeHideExcluded ? visible[0]?.index!==index:index>0;
+                    const canMoveNext=studioMergeHideExcluded ? visible[visible.length-1]?.index!==index:index<draft.pages.length-1;
                     return `<article class="studio-merge-draft-page ${page.included?'':'is-excluded'}">
                         <strong>Draft page ${index+1}</strong><div class="work-meta">${escapeHTML(page.filename)} · ${escapeHTML(page.name)}</div>
                         ${page.previewable ? `<button type="button" class="studio-draft-zoom" onclick="openStudioMergeDraftPage(${index},this)" aria-label="Expand ${escapeHTML(page.name)}"><img loading="lazy" decoding="async" src="${url}" alt="${escapeHTML(page.name)}"></button>` : `<div class="empty">Preview unavailable for ${escapeHTML(page.name)}</div>`}
                         <label class="work-meta"><input type="checkbox" ${page.included?'checked':''} onchange="setStudioMergePageIncluded(${index},this.checked)"> Include in draft</label>
-                        <div class="toolbar"><button class="secondary small-button" type="button" onclick="moveStudioMergeDraftPage(${index},-1)" ${index===0?'disabled':''}>↑ Up</button>
-                        <button class="secondary small-button" type="button" onclick="moveStudioMergeDraftPage(${index},1)" ${index>=draft.pages.length-1?'disabled':''}>↓ Down</button></div></article>`;
-                }).join('')}</div>`;
+                        <div class="toolbar"><button class="secondary small-button" type="button" onclick="moveStudioMergeDraftPage(${index},-1)" ${canMovePrev?'':'disabled'}>↑ Up</button>
+                        <button class="secondary small-button" type="button" onclick="moveStudioMergeDraftPage(${index},1)" ${canMoveNext?'':'disabled'}>↓ Down</button></div></article>`;
+                }).join('')}</div>
+                ${!visible.length?'<div class="empty">All pages are excluded. Uncheck Hide deselected pages to include them again.</div>':''}`;
+        }
+        function setStudioMergeOutputLabel(value) {
+            if(!studioMergeDraft)return;
+            studioMergeDraft.outputLabel=String(value||'').slice(0,160);
+            persistStudioMergeDraft();
+        }
+        async function commitStudioMergeDraft() {
+            if(!studioMergeDraft)return studioQueueNotice('Preview a merge draft first.');
+            const label=String($('studioMergeOutputLabel')?.value||'').trim();
+            if(!label)return studioQueueNotice('Enter a chapter label for the merged output.');
+            studioMergeDraft.outputLabel=label;persistStudioMergeDraft();
+            const saved=await studioDraftSaveInFlight;
+            if(!saved?.ok)return studioQueueNotice('Merge canceled because the draft could not be saved.');
+            if(!await confirmDialog(`Create a new merged chapter for ${studioMergeDraft.series} (${studioMergeDraft.pages.filter(p=>p.included).length} pages)? The original CBZ files will be kept.`, {title:'Create merged chapter?',confirmText:'Create merged CBZ'}))return;
+            const button=$('studioMergeCommit');button.disabled=true;
+            try {
+                const result=await postJSON('/api/studio/queue/merge',{outputLabel:label});
+                studioQueueNotice(result.message||'Merged chapter created.');
+                await refreshLibraryCatalogView();
+            }catch(error){studioQueueNotice(error.message);}
+            finally {if(button.isConnected)button.disabled=false;}
+        }
+        let studioSplitPlan=null;
+        let studioSplitSettings=null;
+        let studioSplitShowAll=false;
+        async function loadStudioSplitSource() {
+            const ids=[...selectedStudioQueueIds];
+            if(ids.length!==1){studioQueueNotice('Select exactly one queued chapter or volume to split.');return null;}
+            if(studioSplitSettings?.id===ids[0])return studioSplitSettings;
+            const status=$('studioSplitSourceSummary');status.textContent='Loading source pages…';
+            try {
+
+                const source=await postJSON('/api/studio/queue/split/preview',{id:ids[0],splitAfter:1});
+                const count=Math.max(2,Math.min(24,source.pageCount,Number($('studioSplitCount').value)||2));
+                studioSplitSettings={id:ids[0],filename:source.filename,pageCount:source.pageCount,count,cuts:[],labels:[]};
+                $('studioSplitCount').max=String(Math.min(24,source.pageCount));
+                $('studioSplitCount').value=String(count);
+                buildStudioSplitParts(count);
+                status.textContent=`${source.filename} · ${source.pageCount.toLocaleString()} pages`;
+                studioSplitPlan=null;$('studioSplitPreview').replaceChildren();
+                return studioSplitSettings;
+            }catch(error){status.textContent='Unable to load source.';studioQueueNotice(error.message);return null;}
+        }
+        function buildStudioSplitParts(count) {
+            const state=studioSplitSettings;if(!state)return;
+            if(!Number.isSafeInteger(count)||count<2||count>24||count>state.pageCount){
+                studioQueueNotice(`Choose 2–${Math.min(24,state.pageCount)} output chapters.`);return;
+            }
+            state.count=count;
+            state.cuts=Array.from({length:count-1},(_,i)=>Math.floor((i+1)*state.pageCount/count));
+            state.labels=Array.from({length:count},(_,i)=>String(state.labels[i]||''));
+            studioSplitPlan=null;$('studioSplitPreview').replaceChildren();
+            renderStudioSplitParts();
+        }
+        async function changeStudioSplitCount() {
+            if(!studioSplitSettings && !await loadStudioSplitSource())return;
+            buildStudioSplitParts(Number($('studioSplitCount').value));
+        }
+        function renderStudioSplitParts() {
+            const state=studioSplitSettings,target=$('studioSplitPartsRows');
+            if(!state){target.replaceChildren();return;}
+            let from=1;
+            target.innerHTML=Array.from({length:state.count},(_,index)=>{
+                const end=index===state.count-1 ? state.pageCount:state.cuts[index];
+                const start=from;from=Number(end)+1;
+                return `<div class="studio-split-part-row">
+                    <div><strong>Output ${index+1}</strong><div class="work-meta">Pages ${start}–${end}</div></div>
+                    ${index<state.count-1 ? `<label>End after page
+                        <input type="number" min="${index===0?1:state.cuts[index-1]+1}" max="${state.pageCount-(state.count-index-1)}" value="${end}" onchange="setStudioSplitCut(${index},this.value)" aria-label="Last page of output ${index+1}"></label>`:'<div class="muted">Through final page</div>'}
+                    <label>New chapter label <input type="text" value="${escapeHTML(state.labels[index]||'')}" placeholder="e.g. Chapter 15.${index+1}" oninput="setStudioSplitLabel(${index},this.value)" aria-label="Chapter label for output ${index+1}"></label>
+                </div>`;
+            }).join('');
+        }
+        function setStudioSplitCut(index,value) {
+            if(!studioSplitSettings)return;
+            studioSplitSettings.cuts[index]=Number(value);
+            studioSplitPlan=null;$('studioSplitPreview').replaceChildren();
+            renderStudioSplitParts();
+        }
+        function setStudioSplitLabel(index,value) {
+            if(!studioSplitSettings)return;
+            studioSplitSettings.labels[index]=String(value||'').slice(0,160);
+        }
+        function renderStudioSplitPreview() {
+            const plan=studioSplitPlan,target=$('studioSplitPreview');
+            if(!plan){target.replaceChildren();return;}
+            const cap=studioSplitShowAll?Infinity:96;
+            target.innerHTML=`<div class="studio-merge-draft-toolbar"><strong>${escapeHTML(plan.filename)} · ${plan.parts.length} outputs / ${plan.pageCount} pages</strong>
+                <label><input type="checkbox" ${studioSplitShowAll?'checked':''} onchange="studioSplitShowAll=this.checked;renderStudioSplitPreview()"> Show all preview pages</label></div>
+                ${plan.parts.map((part,index)=>{
+                    const label=studioSplitSettings?.labels[index]||`Output ${index+1}`;
+                    const count=Math.min(cap,part.pages.length);
+                    return `<details class="studio-split-preview-group" open><summary>${escapeHTML(label)} · Pages ${part.start}–${part.end} (${part.pages.length})</summary>
+                        <div class="studio-feature-actions"><button class="secondary small-button" type="button" onclick="openStudioSplitPartViewer(${index})">Preview full pages</button></div>
+                        <div class="studio-split-preview-pages">${part.pages.slice(0,count).map((page,local)=>{
+                            const url=`/api/studio/queue/${Number(plan.sourceId)}/pages/${Number(page.entryIndex)}`;
+                            return `<button type="button" class="studio-split-preview-page" onclick="openStudioSplitPartViewer(${index},${local})" aria-label="Expand ${escapeHTML(page.name)}"><img loading="lazy" decoding="async" src="${url}" alt="${escapeHTML(page.name)}"></button>`;
+                        }).join('')}</div>
+                        ${part.pages.length>count?`<div class="field-help">${part.pages.length-count} additional pages. Select Show all preview pages or Preview full pages to inspect the complete output.</div>`:''}</details>`;
+                }).join('')}`;
+        }
+        function openStudioSplitPartViewer(partIndex,startAt=0) {
+            const part=studioSplitPlan?.parts[partIndex];if(!part)return;
+            openArchivePageZoomContinuous(part.pages.map((page,index)=>({
+                url:`/api/studio/queue/${Number(studioSplitPlan.sourceId)}/pages/${Number(page.entryIndex)}`,
+                title:`Split output ${partIndex+1} · ${index+1} / ${part.pages.length} · ${page.name}`
+            })),startAt);
+        }
+        async function previewStudioSplitSelection() {
+            const state=await loadStudioSplitSource();if(!state)return null;
+            const target=$('studioSplitPreview');target.textContent='Preparing split preview…';
+            try {
+                const plan=await postJSON('/api/studio/queue/split/preview',{id:state.id,cuts:state.cuts});
+                studioSplitPlan=plan;renderStudioSplitPreview();return plan;
+            }catch(error){studioSplitPlan=null;target.textContent=error.message;return null;}
+        }
+        async function commitStudioSplitSelection() {
+            const state=await loadStudioSplitSource();if(!state)return;
+            const labels=state.labels.map(value=>String(value||'').trim());
+            if(labels.some(value=>!value))return studioQueueNotice(`Enter all ${state.count} output chapter labels.`);
+
+            const plan=await previewStudioSplitSelection();if(!plan)return;
+            if(!await confirmDialog(`Create ${plan.parts.length} new CBZ chapters from ${plan.filename}? Every original image will be included exactly once, and the source CBZ will remain unchanged.`, {title:'Create split chapters?',confirmText:`Create ${plan.parts.length} CBZs`}))return;
+            const button=$('studioSplitCommit');button.disabled=true;
+            try {
+                const result=await postJSON('/api/studio/queue/split',{id:state.id,cuts:[...state.cuts],labels});
+                studioQueueNotice(result.message||`${plan.parts.length} split chapters created.`);
+                await refreshLibraryCatalogView();
+            }catch(error){studioQueueNotice(error.message);}
+            finally {button.disabled=false;}
         }
         function setStudioMergePageIncluded(index,included) {
             if(!studioMergeDraft?.pages[index])return;
@@ -3846,44 +4199,88 @@
         }
         function moveStudioMergeDraftPage(index,direction) {
             if(!studioMergeDraft)return;
-            const pages=studioMergeDraft.pages, next=index+Number(direction);
-            if(index<0 || index>=pages.length || next<0 || next>=pages.length)return;
-            [pages[index],pages[next]]=[pages[next],pages[index]];
-            studioMergeDraft.page=Math.floor(next/36);renderStudioMergeDraft();persistStudioMergeDraft();
+            const pages=studioMergeDraft.pages,current=pages[index];if(!current)return;
+            const neighbors=studioMergeHideExcluded?pages.filter(page=>page.included):pages;
+            const position=neighbors.indexOf(current),next=position+Number(direction);
+            if(next<0||next>=neighbors.length)return;
+            const target=pages.indexOf(neighbors[next]);
+            [pages[index],pages[target]]=[pages[target],pages[index]];
+            const visiblePage=Math.max(0,next);
+            studioMergeDraft.page=Math.floor(visiblePage/studioMergePageSize);
+            renderStudioMergeDraft();persistStudioMergeDraft();
         }
         function changeStudioMergeDraftPage(direction) {
             if(!studioMergeDraft)return;
-            const last=Math.ceil(studioMergeDraft.pages.length/36)-1;
+            const total=studioMergeDraft.pages.filter(page=>!studioMergeHideExcluded||page.included).length;
+            const last=Math.max(0,Math.ceil(total/studioMergePageSize)-1);
             studioMergeDraft.page=Math.max(0,Math.min(last,studioMergeDraft.page+direction));renderStudioMergeDraft();persistStudioMergeDraft();
         }
         function resetStudioMergeDraft() {
             if(!studioMergeDraft)return;
             studioMergeDraft.pages=studioMergeDraft.original.map(page=>({...page}));studioMergeDraft.page=0;renderStudioMergeDraft();persistStudioMergeDraft();
         }
-        async function previewSelectedStudioMerge() {
-            const ids=[...selectedStudioQueueIds];
-            if(ids.length<2 || ids.length>8){studioQueueNotice('Select 2–8 queued chapters from one series.');return;}
+        let studioDraftClearInFlight=Promise.resolve();
+        async function clearStudioMergeWorkspace({silent=false,preserveSelection=false}={}) {
+
+            studioMergeDraft=null;
+            renderStudioMergeDraft();
+            studioMergeDraftLoaded=true;
+            studioMergeHideExcluded=false;
+            if(!preserveSelection){
+                selectedStudioQueueIds.clear();
+                document.querySelectorAll('#studioQueueList input[type="checkbox"]').forEach(input=>input.checked=false);
+                updateStudioQueueSelectionSummary();
+            }
+            studioDraftClearInFlight=studioDraftSaveInFlight.then(()=>api('/api/studio/merge-draft',{method:'DELETE'}));
+            try {
+                await studioDraftClearInFlight;
+                if(!silent)studioQueueNotice('Merge workspace cleared. Queued chapters are unchanged.');
+            } catch(error){studioQueueNotice(`Could not clear the saved merge draft: ${error.message}`);}
+        }
+        function invalidateStudioMergeOnSelectionChange() {
+            if(!studioMergeDraft)return;
+            const selected=selectedStudioQueueIds;
+            if(studioMergeDraft.ids.length===selected.size && studioMergeDraft.ids.every(id=>selected.has(id)))return;
+
+            clearStudioMergeWorkspace({silent:true,preserveSelection:true});
+        }
+        async function loadSelectedStudioMergeDraft() {return previewSelectedStudioMerge({showViewer:false});}
+        async function previewSelectedStudioMerge({showViewer=true}={}) {
+            await studioDraftClearInFlight.catch(()=>{});
+            const ids=selectedStudioQueueIds.size?[...selectedStudioQueueIds]:[...(studioMergeDraft?.ids||[])];
+            if(ids.length<2||ids.length>8){studioQueueNotice('Select 2–8 queued chapters from one series.');return;}
+            setStudioWorkspace('merge');
             const target=$('studioMergePreview');
-            studioMergeDraft=null;target.hidden=false;target.textContent='Loading visual merge preview…';
             try {
                 const plan=await postJSON('/api/studio/queue/preview',{ids});
-                const pages=plan.files.flatMap(file=>file.pages.map(page=>({
+                const current=plan.files.flatMap(file=>file.pages.map(page=>({
                     sourceId:file.id,entryIndex:page.entryIndex,name:page.name,filename:file.filename,
-                    included:true,previewable: /\.(?:jpe?g|png|webp|gif|bmp|avif|jxl)$/i.test(page.name||'')
+                    included:true,previewable:/\.(?:jpe?g|png|webp|gif|bmp|avif|jxl)$/i.test(page.name||'')
                 })));
-                studioMergeDraft={ids:[...ids],series:plan.series,pages,original:pages.map(page=>({...page})),page:0};
-                renderStudioMergeDraft();persistStudioMergeDraft();
-            }catch(error){studioMergeDraft=null;target.textContent=error.message;}
+                const sameSources=studioMergeDraft?.ids.length===ids.length && ids.every(id=>studioMergeDraft.ids.includes(id));
+                const currentKeys=new Set(current.map(page=>`${page.sourceId}:${page.entryIndex}`));
+                const samePages=sameSources && studioMergeDraft.pages.length===current.length &&
+                    studioMergeDraft.pages.every(page=>currentKeys.has(`${page.sourceId}:${page.entryIndex}`));
+                if(!samePages){
+                    studioMergeDraft={ids:[...ids],series:plan.series,pages:current,
+                        original:current.map(page=>({...page})),page:0,outputLabel:''};
+                    persistStudioMergeDraft();
+                }
+                renderStudioMergeDraft();
+                if(showViewer)openStudioMergePreviewViewer();
+                else target.scrollIntoView({behavior:'smooth',block:'start'});
+            }catch(error){studioQueueNotice(error.message);if(!studioMergeDraft){target.hidden=false;target.textContent=error.message;}}
         }
         async function loadStudioQueue() {
+            const token=++studioQueueLoadToken;
             try {
                 const data=await api(`/api/studio/queue?page=${studioQueuePage}&limit=100`);
+                if(token!==studioQueueLoadToken)return;
                 studioQueuePage=data.page||0;
                 studioQueueRows=data.items||[];
-                const ids=new Set(studioQueueRows.map(x=>x.id));
-                for(const id of selectedStudioQueueIds) if(!ids.has(id))selectedStudioQueueIds.delete(id);
+
                 $('studioQueueCount').textContent=String(data.total||0);
-                $('studioQueueSummary').textContent=`${Number(data.total||0).toLocaleString()} queued CBZ(s)`;
+                updateStudioQueueSelectionSummary();
                 $('studioQueuePageNumber').textContent=`${studioQueuePage+1} / ${Math.max(1,data.pages||1)}`;
                 $('studioQueuePrevious').disabled=studioQueuePage<=0;
                 $('studioQueueNext').disabled=studioQueuePage+1>=data.pages;
@@ -3894,12 +4291,6 @@
                        <div class="work-meta">${escapeHTML(item.series||'Unassigned series')} · Queued ${escapeHTML(prettyTimestamp(item.queued_at))}</div>
                        <div class="work-meta path">${escapeHTML(item.path)}</div></div>
                     <div class="studio-queue-actions">
-                      <select aria-label="Studio task" onchange="setStudioQueueIntent(${Number(item.id)},this.value)">
-                        <option value="undecided" ${item.intent==='undecided'?'selected':''}>Choose task</option>
-                        <option value="merge_split" ${item.intent==='merge_split'?'selected':''}>Merge / Split</option>
-                        <option value="page_edit" ${item.intent==='page_edit'?'selected':''}>Page Editing</option>
-                      </select>
-                      ${item.group_id?`<button class="secondary small-button studio-group-preview" onclick="previewStudioMergeGroup(${Number(item.group_id)})" title="Load all chapters in this group">Preview Group</button>`:''}
                       <button class="secondary small-button" onclick="inspectStudioQueuedFile(${Number(item.id)})" ${!item.exists?'disabled':''}>View Pages</button>
                       <button class="secondary small-button" onclick="moveStudioQueue(${Number(item.id)},-1)" aria-label="Move earlier">↑</button>
                       <button class="secondary small-button" onclick="moveStudioQueue(${Number(item.id)},1)" aria-label="Move later">↓</button>
@@ -3907,34 +4298,70 @@
                     </div>
                   </div>`).join(''):'<div class="empty">No CBZs queued. Use Send to Studio in Manage Library or a page viewer.</div>';
                 if(!studioMergeDraftLoaded){studioMergeDraftLoaded=true;await restoreStudioMergeDraft();}
-            } catch(error){$('studioQueueList').innerHTML=`<div class="notice bad">${escapeHTML(error.message)}</div>`;}
+                updateStudioQueueSelectionSummary();
+            } catch(error){if(token===studioQueueLoadToken)$('studioQueueList').innerHTML=`<div class="notice bad">${escapeHTML(error.message)}</div>`;}
         }
-        function toggleStudioQueueSelection(id,checked) {if(checked)selectedStudioQueueIds.add(id);else selectedStudioQueueIds.delete(id);}
+        function updateStudioQueueSelectionSummary() {
+            const label=$('studioQueueSummary');
+            const total=Number($('studioQueueCount')?.textContent||0);
+            if(label)label.textContent=`${total.toLocaleString()} queued CBZ(s) · ${selectedStudioQueueIds.size.toLocaleString()} selected across pages`;
+        }
+        function toggleStudioQueueSelection(id,checked) {
+            if(checked)selectedStudioQueueIds.add(id);else selectedStudioQueueIds.delete(id);
+            updateStudioQueueSelectionSummary();
+            invalidateStudioMergeOnSelectionChange();
+            if(studioSplitSettings && (selectedStudioQueueIds.size!==1 || !selectedStudioQueueIds.has(studioSplitSettings.id))){
+                studioSplitSettings=null;studioSplitPlan=null;
+                $('studioSplitSourceSummary').textContent='Choose a queued chapter to begin.';
+                $('studioSplitPartsRows').replaceChildren();$('studioSplitPreview').replaceChildren();
+            }
+        }
         function selectStudioQueueShown(checked) {
             for(const item of studioQueueRows){if(checked)selectedStudioQueueIds.add(item.id);else selectedStudioQueueIds.delete(item.id);}
             document.querySelectorAll('#studioQueueList input[type="checkbox"]').forEach(el=>el.checked=checked);
+            updateStudioQueueSelectionSummary();
+            invalidateStudioMergeOnSelectionChange();
         }
-        async function changeStudioQueuePage(direction) {studioQueuePage=Math.max(0,studioQueuePage+direction);selectedStudioQueueIds.clear();await loadStudioQueue();}
-        async function setStudioQueueIntent(id,intent) {
-            try {await postJSON(`/api/studio/queue/${id}`,{intent});studioQueueNotice('Studio task saved.');}
-            catch(error){studioQueueNotice(error.message);await loadStudioQueue();}
+        function clearAllStudioQueueSelection() {
+            if(!selectedStudioQueueIds.size)return;
+            selectedStudioQueueIds.clear();
+            document.querySelectorAll('#studioQueueList input[type="checkbox"]').forEach(el=>el.checked=false);
+            updateStudioQueueSelectionSummary();
+            invalidateStudioMergeOnSelectionChange();
+            if(studioSplitSettings){
+                studioSplitSettings=null;studioSplitPlan=null;
+                $('studioSplitSourceSummary').textContent='Choose a queued chapter to begin.';
+                $('studioSplitPartsRows').replaceChildren();$('studioSplitPreview').replaceChildren();
+            }
+        }
+        async function changeStudioQueuePage(direction) {
+
+            studioQueuePage=Math.max(0,studioQueuePage+direction);
+            await loadStudioQueue();
         }
         async function moveStudioQueue(id,direction) {
             try {await postJSON(`/api/studio/queue/${id}/move`,{direction});await loadStudioQueue();}
             catch(error){studioQueueNotice(error.message);}
         }
+        async function openSelectedStudioMergeGroup() {
+            const rows=studioQueueRows.filter(row=>selectedStudioQueueIds.has(row.id));
+            if(rows.length!==1||!rows[0].group_id)return studioQueueNotice('Select one grouped chapter to open its merge group.');
+            await previewStudioMergeGroup(rows[0].group_id);
+        }
         async function previewStudioMergeGroup(groupId) {
-            const members=studioQueueRows.filter(row=>Number(row.group_id)===Number(groupId));
-            if(members.length<2){studioQueueNotice('This group spans multiple queue pages, or no longer has two chapters. Refresh the queue.');return;}
-            if(members.length>8){studioQueueNotice('Merge Preview supports 2–8 chapters. Select a smaller group.');return;}
+            let members;
+            try {members=(await api(`/api/studio/queue/group/${Number(groupId)}`)).ids||[];}
+            catch(error){studioQueueNotice(error.message);return;}
+            if(members.length<2||members.length>8){studioQueueNotice('Merge Preview supports groups of 2–8 queued chapters.');return;}
             selectedStudioQueueIds.clear();
-            members.forEach(row=>selectedStudioQueueIds.add(row.id));
+            members.forEach(id=>selectedStudioQueueIds.add(id));
+            updateStudioQueueSelectionSummary();
             document.querySelectorAll('#studioQueueList input[type="checkbox"]').forEach(input=>{
                 const row=input.closest('[data-studio-item]');
                 if(row)input.checked=selectedStudioQueueIds.has(Number(row.dataset.studioItem));
             });
-            await previewSelectedStudioMerge();
-            $('studioMergePreview').scrollIntoView({behavior:'smooth',block:'start'});
+            invalidateStudioMergeOnSelectionChange();
+            await previewSelectedStudioMerge({showViewer:false});
         }
         async function groupSelectedStudioQueue() {
             const ids=[...selectedStudioQueueIds];
@@ -3949,17 +4376,14 @@
         }
         async function ungroupSelectedStudioQueue() {
             const ids=[...selectedStudioQueueIds];if(!ids.length)return;
-            try {await postJSON('/api/studio/queue/group',{ids,action:'ungroup'});selectedStudioQueueIds.clear();studioQueueNotice('Chapters ungrouped.');await loadStudioQueue();}
+            try {await postJSON('/api/studio/queue/group',{ids,action:'ungroup'});selectedStudioQueueIds.clear();invalidateStudioMergeOnSelectionChange();studioQueueNotice('Chapters ungrouped.');await loadStudioQueue();}
             catch(error){studioQueueNotice(error.message);}
         }
         async function removeStudioQueue(id) {
             try {
                 await api(`/api/studio/queue/${id}`,{method:'DELETE'});
                 selectedStudioQueueIds.delete(id);
-                if(studioMergeDraft?.ids.includes(id)){
-                    studioMergeDraft=null;$('studioMergePreview').hidden=true;
-                    await api('/api/studio/merge-draft',{method:'DELETE'});
-                }
+                if(studioMergeDraft?.ids.includes(id))await clearStudioMergeWorkspace({silent:true});
                 await loadStudioQueue();
             }
             catch(error){studioQueueNotice(error.message);}
@@ -7659,6 +8083,7 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 $('logRetention').value = settings.logRetention || 5000;
                 $('logFileMaxMB').value = settings.logFileMaxMB || 2;
                 await loadKavitaConnectionSettings();
+                await refreshManualKavitaScanStatus();
             } catch (error) { $('settingsStatus').textContent = `Could not load settings: ${error.message}`; }
         }
         async function saveSettings() {
@@ -7723,6 +8148,37 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             $('kavitaRescanUseLibraryForImports').disabled = !enabled || !$('kavitaRescanImports').checked;
             $('kavitaRescanLibraryThreshold').disabled = !enabled || !$('kavitaRescanImports').checked || !$('kavitaRescanUseLibraryForImports').checked;
         }
+        let manualKavitaScanStatus=null;
+        let manualKavitaScanBusy=false;
+        function renderManualKavitaScanStatus(){
+            const data=manualKavitaScanStatus,button=$('kavitaManualFullScanButton'),line=$('kavitaManualFullScanStatus');
+            if(!button||!line)return;
+            if(!data){button.disabled=true;line.textContent='Checking Kavita scan availability…';return;}
+            const remaining=Math.max(0,Number(data.remainingSeconds||0)-Math.floor((Date.now()-(data.loadedAt||Date.now()))/1000));
+            button.disabled=manualKavitaScanBusy||data.pending||!data.configured||remaining>0;
+            line.textContent=manualKavitaScanBusy?'Requesting full Kavita rescan…':
+                !data.configured?'Configure the Kavita connection before scanning.':
+                data.pending?'Another full scan request is being sent.':
+                remaining>0?`Rescan cooldown: ${Math.ceil(remaining/60)} min ${remaining%60} sec remaining.`:
+                data.lastRequestedAt?'Rescan available. Last request was accepted by Kavita.':'Scans every configured Kavita library. 10-minute cooldown after a successful request.';
+        }
+        async function refreshManualKavitaScanStatus(){
+            try {manualKavitaScanStatus={...(await api('/api/covers/kavita/manual-full-scan/status')),loadedAt:Date.now()};renderManualKavitaScanStatus();}
+            catch(error){manualKavitaScanStatus=null;$('kavitaManualFullScanButton').disabled=true;$('kavitaManualFullScanStatus').textContent=`Could not check scan cooldown: ${error.message}`;}
+        }
+        setInterval(renderManualKavitaScanStatus,1000);
+        async function requestManualKavitaFullScan(){
+            if(manualKavitaScanBusy||!manualKavitaScanStatus?.configured||manualKavitaScanStatus.remainingSeconds>0)return;
+            if(!await confirmDialog('Request a forced full scan of ALL Kavita libraries? This may take time. PanelKeeper only requests the scan; Kavita performs it. A 10-minute cooldown prevents duplicate requests.',
+                {title:'Full Kavita rescan',confirmText:'Request Full Scan'}))return;
+            manualKavitaScanBusy=true;renderManualKavitaScanStatus();
+            try {
+                const result=await postJSON('/api/covers/kavita/manual-full-scan',{});
+                manualKavitaScanStatus={...result.status,loadedAt:Date.now()};
+                $('kavitaRescanStatus').textContent=result.message||'Full scan requested from Kavita.';
+            }catch(error){$('kavitaRescanStatus').textContent=`Full rescan request failed: ${error.message}`;}
+            finally{manualKavitaScanBusy=false;await refreshManualKavitaScanStatus();}
+        }
         async function saveKavitaRescanPreference(key = 'kavitaRescanOnChanges') {
             const status = $('kavitaRescanStatus');
             syncKavitaRescanControls();
@@ -7768,6 +8224,9 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
 
         $('archivePageZoom').addEventListener('click', event => { if (event.target.id==='archivePageZoom') closeArchivePageZoom(); });
         $('archiveZoomImage').addEventListener('click', toggleArchivePageZoomScale);
+        $('archiveZoomContinuous').addEventListener('click',event=>{
+            if(event.target.tagName==='IMG')toggleArchivePageZoomScale();
+        });
 
         for (const modal of document.querySelectorAll('.modal')) modal.addEventListener('click', event => {
             if (event.target !== modal) return;
@@ -7780,6 +8239,11 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             if (modal.id === 'archiveEditorModal') closeArchiveEditor();
         });
         document.addEventListener('keydown', event => {
+            if($('archivePageZoom').classList.contains('open') && archiveZoomSequence.length>1 &&
+                (event.key==='ArrowLeft'||event.key==='ArrowRight') &&
+                !event.altKey && !event.ctrlKey && !event.metaKey){
+                event.preventDefault();changeArchiveZoomSequence(event.key==='ArrowLeft'?-1:1);return;
+            }
             if (event.key !== 'Escape' || $('appDialogBackdrop').classList.contains('open')) return;
             if ($('archivePageZoom').classList.contains('open')) {closeArchivePageZoom();return;}
             if ($('studioBlacklistModal').classList.contains('open')) { closeStudioBlacklist(); return; }
@@ -7790,6 +8254,8 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             if ($('kavitaAutoCoverDefaultsModal').classList.contains('open')) { closeKavitaAutoCoverDefaultsModal(); return; }
             if ($('editModal').classList.contains('open')) closeEditModal();
         });
+
+        try{setStudioWorkspace(localStorage.getItem('pk-studio-workspace')||'merge');}catch{setStudioWorkspace('merge');}
 
         $('historyDateMode').value = '';
         historyDateModeChanged(true);

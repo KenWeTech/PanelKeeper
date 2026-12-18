@@ -34,6 +34,7 @@ const { inspectFolder: inspectLooseChapterFolder } = require('./utils/loose-chap
 const { folderBirthtime } = require('./utils/loose-folder-identity');
 const looseRecoveryCopy = require('./utils/loose-recovery-copy');
 const recoveryFileIO = require('./utils/recovery-file-io');
+const studioArchive = require('./utils/studio-archive-utils');
 const { getAutomaticQcActions, mayRemoveImagePages, brokenRecoveryDecision, mayArchiveAllBrokenPages, mayArchiveEmptyCbz, hasAutomaticQcActionableIssue, selectSvgIcoImageEntries } = require('./utils/automatic-qc-utils');
 
 const APP_DIR = __dirname;
@@ -84,7 +85,7 @@ const pendingKavitaSeriesScans = new Map();
 const KAVITA_RESCAN_QUIET_MS = 90000;
 let pendingKavitaFlushTimer = null;
 const KAVITA_RESCAN_GROUPS = Object.freeze({
-    imports: new Set(['imported']),
+    imports: new Set(['imported','studio_merge_created','studio_split_created']),
     edits: new Set([
         'series_renamed', 'series_merged', 'chapter_renamed', 'special_relocated',
         'qc_chapter_renamed', 'comicinfo_edited', 'comicinfo_update',
@@ -194,6 +195,57 @@ async function requestKavitaSeriesRescan(item, config) {
         summary:`Requested a Kavita series rescan for ${item.name} after ${because}.`,
         details:{triggers:categories,events:enabledActions}});
 }
+
+const KAVITA_MANUAL_FULL_SCAN_COOLDOWN_MS = 10 * 60 * 1000;
+let kavitaManualFullScanPending = false;
+function kavitaManualFullScanStatus() {
+    const config = getKavitaConnectionConfig();
+    const lastAt = Number(getSetting('kavitaManualFullScanLastRequestedAt', '0')) || 0;
+    const remainingMs = Math.max(0, KAVITA_MANUAL_FULL_SCAN_COOLDOWN_MS - (Date.now() - lastAt));
+    return {
+        configured: Boolean(config.baseUrl && config.apiKey),
+        pending: kavitaManualFullScanPending,
+        remainingSeconds: Math.ceil(remainingMs / 1000),
+        cooldownSeconds: KAVITA_MANUAL_FULL_SCAN_COOLDOWN_MS / 1000,
+        lastRequestedAt: lastAt > 0 ? new Date(lastAt).toISOString() : null
+    };
+}
+async function requestKavitaManualFullScan() {
+    const config = getKavitaConnectionConfig();
+    if (!config.baseUrl || !config.apiKey) throw new Error('Configure Kavita before requesting a full scan.');
+    if (kavitaManualFullScanPending) {
+        const err = new Error('A Kavita full scan request is already in progress.');
+        err.httpStatus = 429; throw err;
+    }
+    const before = kavitaManualFullScanStatus();
+    if (before.remainingSeconds > 0) {
+        const err = new Error(`Kavita full rescan is on cooldown for ${before.remainingSeconds} more second(s).`);
+        err.httpStatus = 429; throw err;
+    }
+    kavitaManualFullScanPending = true;
+    try {
+
+        const url = new URL(`${config.baseUrl}/api/Library/scan-all`);
+        url.searchParams.set('force', 'true');
+        await sendKavitaScanRequest({config,url});
+        const requestedAt = Date.now();
+        db.prepare(`INSERT INTO settings(key,value) VALUES('kavitaManualFullScanLastRequestedAt',?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(requestedAt));
+        log('[KAVITA] Requested manual forced full scan of all Kavita libraries.');
+        try {
+            activityHistory.record({category:'integration',action:'kavita_scan_requested',origin:'manual',
+                summary:'Requested a forced full scan of all Kavita libraries.',
+                details:{scope:'all-libraries',force:true,manual:true}});
+        } catch (error) {
+            log(`[KAVITA] Full scan request was accepted, but History recording failed: ${error.message}`, 'WARN');
+        }
+        return {success:true,message:'Kavita accepted the full rescan request for all libraries.',
+            status:kavitaManualFullScanStatus()};
+    } finally {
+        kavitaManualFullScanPending = false;
+    }
+}
+
 async function requestKavitaLibraryImportScan(libraryId, items, config) {
 
     if (!items.every(item => item.actions.some(isKavitaRescanActionEnabled))) return;
@@ -3057,7 +3109,7 @@ async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPa
                 origin: 'automatic',
                 reason: comparison.relation === 'identical'
                     ? 'Incoming duplicate archived: downloaded and library chapters have identical images in identical order.'
-                    : 'Incomplete download archived: the library chapter already contains all downloaded images in order.',
+                    : 'Download not imported: the library chapter already contains every downloaded image in the same order.',
                 details: { comparison: comparison.relation, libraryChapter: path.basename(existingFile) }
             });
         } else if (isWithin(sourceRoot, sourceFile)) {
@@ -3067,7 +3119,7 @@ async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPa
                 origin: 'automatic',
                 reason: comparison.relation === 'identical'
                     ? 'Incoming duplicate archived: downloaded and library chapters have identical images in identical order.'
-                    : 'Incomplete download archived: the library chapter already contains all downloaded images in order.',
+                    : 'Download not imported: the library chapter already contains every downloaded image in the same order.',
                 details: { comparison: comparison.relation, libraryChapter: path.basename(existingFile) }
             });
         } else {
@@ -3078,7 +3130,7 @@ async function autoResolveChapterCollision(sourceFile, existingFile, canonicalPa
         resolveFileIssue(sourceFile);
         log(comparison.relation === 'identical'
             ? `[AUTO DUPLICATE] ${targetSeriesName} ${chapter.label}: the downloaded and library chapters contain identical images in identical order. Moved the incoming duplicate into Recovery.`
-            : `[AUTO KEEP] ${targetSeriesName} ${chapter.label}: every downloaded image is already present in the library version in the same order. Moved the incomplete duplicate download into Recovery.`);
+            : `[AUTO KEEP] ${targetSeriesName} ${chapter.label}: every downloaded image is already present in the library version in the same order. Archived the downloaded copy without importing it.`);
         return { resolved: true, relation: comparison.relation };
     }
 
@@ -3387,7 +3439,7 @@ async function listStudioQueue({ page=0, limit=100 }={}) {
     return {items,total,page:current,pages:maxPage+1,limit:size};
 }
 
-function saveStudioMergeDraft({ids,pages,page,revision}={}) {
+function saveStudioMergeDraft({ids,pages,page,revision,outputLabel}={}) {
     if (!Array.isArray(ids) || ids.length<2 || ids.length>8) throw new Error('Choose 2–8 Studio chapters.');
     const sourceIds=ids.map(Number), allowed=new Set(sourceIds);
     if (allowed.size!==sourceIds.length || sourceIds.some(id=>!Number.isSafeInteger(id)||id<1))
@@ -3417,14 +3469,16 @@ function saveStudioMergeDraft({ids,pages,page,revision}={}) {
         ON CONFLICT(id) DO UPDATE SET source_ids=excluded.source_ids,pages=excluded.pages,
         page_number=excluded.page_number,revision=excluded.revision,updated_at=excluded.updated_at
         WHERE excluded.revision>=qc_studio_merge_draft.revision`)
-        .run(JSON.stringify(sourceIds),JSON.stringify(cleanPages),pageNumber,updatedRevision,new Date().toISOString());
+        .run(JSON.stringify(sourceIds),JSON.stringify({pages:cleanPages,outputLabel:String(outputLabel||'').slice(0,160)}),pageNumber,updatedRevision,new Date().toISOString());
     return {success:true,saved:Boolean(result.changes)};
 }
 async function getStudioMergeDraft() {
     const stored=qcDb.prepare('SELECT * FROM qc_studio_merge_draft WHERE id=1').get();
     if(!stored)return {draft:null};
     try {
-        const ids=JSON.parse(stored.source_ids), saved=JSON.parse(stored.pages);
+        const ids=JSON.parse(stored.source_ids), raw=JSON.parse(stored.pages);
+        const saved=Array.isArray(raw)?raw:raw.pages;
+        const outputLabel=Array.isArray(raw)?'':String(raw.outputLabel||'');
 
         const plan=await previewStudioMergeQueue(ids);
         const current=plan.files.flatMap(file=>file.pages.map(p=>({
@@ -3440,7 +3494,7 @@ async function getStudioMergeDraft() {
             return {...match,included:p.included===true};
         });
         if(lookup.size)throw new Error('The saved draft does not match its source pages.');
-        return {draft:{ids,series:plan.series,pages,
+        return {draft:{ids,series:plan.series,pages,outputLabel,
             original:current.map(page=>({...page,included:true})),
             page:Math.max(0,Math.min(Number(stored.page_number)||0,Math.ceil(pages.length/36)-1)),updatedAt:stored.updated_at}};
     }catch(error){return {draft:null,warning:`Saved Studio draft needs attention: ${error.message}`};}
@@ -3469,6 +3523,14 @@ function moveStudioQueueItem(id, direction) {
         qcDb.prepare('UPDATE qc_studio_queue SET sort_order=? WHERE id=?').run(current.sort_order,other.id);
         return {success:true,changed:true};
     })();
+}
+
+function listStudioQueueGroup(groupId) {
+    const id=Number(groupId);
+    if(!Number.isSafeInteger(id)||id<=0)throw new Error('Invalid Studio group.');
+    const items=qcDb.prepare('SELECT id FROM qc_studio_queue WHERE group_id=? ORDER BY sort_order,id').all(id);
+    if(!items.length)throw new Error('The Studio group is no longer queued.');
+    return {groupId:id,ids:items.map(item=>item.id)};
 }
 function groupStudioQueueItems(ids, action='group') {
     if (!Array.isArray(ids) || !ids.length || ids.length>100) throw new Error('Select queued chapters.');
@@ -3522,6 +3584,176 @@ async function previewStudioMergeQueue(ids) {
                 size:page.size,managedCover:page.managedCover,unsupportedFormat:page.unsupportedFormat}))});
     }
     return {series,pageCount,files,readOnly:true};
+}
+
+let studioCommitRunning=false;
+async function studioOutputPath(series,label,sourcePaths=[]) {
+    const validated=validateSeriesName(series);
+    if(!validated.valid)throw new Error(validated.message);
+    const parsed=parseSeriesChapterLabel(String(label||'').trim(),validated.value);
+    if(!parsed)throw new Error('Enter a valid chapter label (for example, 12.1 or Chapter 16).');
+    const {destRoot}=getRoots();
+    if(!destRoot)throw new Error('Configure the manga library first.');
+    const realLibrary=await fs.realpath(destRoot);
+    const seriesPath=path.resolve(realLibrary,validated.value);
+    const realSeries=await fs.realpath(seriesPath);
+    if(!isWithin(realLibrary,realSeries)||samePath(realLibrary,realSeries))
+        throw new Error('The selected series is outside the configured manga library.');
+    const destination=buildChapterDestination(seriesPath,validated.value,parsed,{persistSpecial:false});
+    if(parsed.special)await fs.ensureDir(destination.directory);
+    const actualParent=await fs.realpath(destination.directory);
+    if(!isWithin(realSeries,actualParent) && !samePath(realSeries,actualParent))
+        throw new Error('The output folder is outside the selected manga.');
+    const output=path.resolve(actualParent,destination.fileName);
+    if(sourcePaths.some(item=>samePath(item,output)))
+        throw new Error('The output would overwrite a source chapter. Choose a different chapter label.');
+    if(await fs.pathExists(output))throw new Error(`Chapter already exists: ${destination.fileName}. Choose an unused chapter label.`);
+    return {output,parsed,series:validated.value};
+}
+async function resolveStudioSplitSource(id) {
+    const key=Number(id);
+    if(!Number.isSafeInteger(key)||key<=0)throw new Error('Select one queued chapter to split.');
+    const row=qcDb.prepare('SELECT * FROM qc_studio_queue WHERE id=?').get(key);
+    if(!row||!row.series)throw new Error('The queued chapter or manga mapping is unavailable.');
+    const real=await fs.realpath(row.path);
+    const {sourceRoot,destRoot}=getRoots();
+    const roots=await Promise.all([sourceRoot,destRoot].filter(Boolean).map(r=>fs.realpath(r).catch(()=>null)));
+    const actualLibrary=destRoot?await fs.realpath(destRoot).catch(()=>null):null;
+    if(!roots.some(root=>root&&isWithin(root,real)&&!samePath(root,real))||
+       (actualLibrary&&isWithin(path.join(actualLibrary,'.panelkeeper-recovery'),real)))
+        throw new Error('The queued source is outside permitted manga storage.');
+    const stat=await fs.stat(real);
+    if(!stat.isFile()||stat.size!==row.file_size||Math.floor(stat.mtimeMs)!==row.file_mtime)
+        throw new Error('The source CBZ changed since it was queued. Requeue before splitting.');
+    const manifest=await getArchivePageList(real,row.series);
+    if(manifest.pageCount<2||manifest.pageCount>1200)
+        throw new Error('Split requires a chapter with 2–1,200 image pages.');
+    return {row,path:real,manifest};
+}
+
+function studioSplitParts(pages, {splitAfter,cuts}={}) {
+    const bounds=Array.isArray(cuts) ? cuts : [splitAfter];
+    if(!Array.isArray(bounds)||bounds.length<1||bounds.length>23)
+        throw new Error('Split a chapter into 2–24 output chapters.');
+    if(!Array.isArray(pages)||pages.length<2||bounds.length>=pages.length)
+        throw new Error('The source chapter does not have enough pages to split.');
+    const limits=bounds.map(Number),end=pages.length;
+    let previous=0;
+    for(const cut of limits){
+        if(!Number.isSafeInteger(cut)||cut<=previous||cut>=end)
+            throw new Error(`Split cut points must increase and be between 1 and ${end-1}.`);
+        previous=cut;
+    }
+    const ends=[...limits,end];let begin=0;
+    return ends.map((after,index)=>{
+        const result={number:index+1,start:begin+1,end:after,pages:pages.slice(begin,after)};
+        begin=after;return result;
+    });
+}
+async function previewStudioSplit({id,splitAfter,cuts}={}) {
+    const source=await resolveStudioSplitSource(id);
+    const parts=studioSplitParts(source.manifest.pages,{splitAfter,cuts});
+    return {series:source.row.series,filename:path.basename(source.path),pageCount:source.manifest.pageCount,
+        parts,first:parts[0].pages,second:parts[1].pages,
+        cuts:parts.slice(0,-1).map(item=>item.end),sourceId:source.row.id,readOnly:true};
+}
+
+async function publishStudioOutput(target, pages, series, parsed, stageId) {
+    const stage=`${target}.pk-studio-${stageId}.tmp`;
+    let published=false;
+    try{
+        const result=await studioArchive.assembleStudioArchive(pages,stage);
+
+        await applyComicInfoPolicyToIncoming(stage,series,parsed,{generatedArchive:true});
+        const checked=await zip.readZipDirectory(stage);
+        if(zip.imageEntries(checked,{includeManaged:true,includeUnsupported:true}).length!==result.pageCount)
+            throw new Error('The Studio output did not retain every selected image.');
+        if(await fs.pathExists(target))throw new Error('An output chapter appeared while Studio was working. Nothing was overwritten.');
+        const verified=await recoveryFileIO.copyVerifiedFile(stage,target);
+        published=true;
+        return {path:target,pages:result.pageCount,size:verified.size,sha256:verified.sha256};
+    }finally{
+        await fs.unlink(stage).catch(()=>{});
+
+        if(published)log(`[STUDIO] Created verified output ${path.basename(target)}; source chapters unchanged.`, 'INFO');
+    }
+}
+async function withStudioCommit(operation) {
+    if(studioCommitRunning)throw new Error('Another Studio archive operation is running.');
+    studioCommitRunning=true;
+    try{
+        await yieldToPipeline();beginQcMutation();
+        try{return await operation();}finally{endQcMutation();}
+    }finally{studioCommitRunning=false;}
+}
+async function commitStudioMerge({outputLabel}={}) {
+    return withStudioCommit(async()=>{
+        const {draft,warning}=await getStudioMergeDraft();
+        if(!draft)throw new Error(warning||'There is no current merge draft. Preview the sources again.');
+        await waitForLibrarySeriesScan(draft.series);
+        const count=draft.pages.filter(page=>page.included).length;
+        if(count<2)throw new Error('Include at least two pages in the merged output.');
+        const sourceRows=qcDb.prepare(`SELECT id,path FROM qc_studio_queue WHERE id IN (${draft.ids.map(()=>'?').join(',')})`).all(...draft.ids);
+        if(sourceRows.length!==draft.ids.length)throw new Error('A source chapter left the Studio queue.');
+        const paths=new Map(sourceRows.map(row=>[row.id,row.path]));
+        const target=await studioOutputPath(draft.series,outputLabel,[...paths.values()]);
+        const pages=draft.pages.filter(page=>page.included).map(page=>({filePath:paths.get(page.sourceId),entryIndex:page.entryIndex}));
+        if(pages.some(page=>!page.filePath))throw new Error('A merge source is no longer queued.');
+        const created=await publishStudioOutput(target.output,pages,target.series,target.parsed,crypto.randomBytes(8).toString('hex'));
+        recordHistory({category:'edit',action:'studio_merge_created',origin:'manual',series:target.series,
+            filePath:created.path,summary:`Studio created merged chapter ${path.basename(created.path)} from ${draft.ids.length} queued chapters (${created.pages} pages). Original chapters preserved.`});
+        await scanLibrarySeriesDirectory(target.series).catch(error=>log(`[STUDIO] Inventory refresh: ${error.message}`,'WARN'));
+        return {success:true,filename:path.basename(created.path),path:created.path,pageCount:created.pages,
+            message:`Created ${path.basename(created.path)} with ${created.pages} pages. Original chapters remain unchanged.`};
+    });
+}
+async function commitStudioSplit({id,splitAfter,firstLabel,secondLabel,cuts,labels}={}) {
+    return withStudioCommit(async()=>{
+        const preview=await previewStudioSplit({id,splitAfter,cuts});
+        await waitForLibrarySeriesScan(preview.series);
+        const source=await resolveStudioSplitSource(id);
+        const requestedLabels=Array.isArray(labels)?labels:[firstLabel,secondLabel];
+        if(requestedLabels.length!==preview.parts.length ||
+           requestedLabels.some(label=>typeof label!=='string'||!label.trim()))
+            throw new Error(`Enter ${preview.parts.length} distinct output chapter labels.`);
+
+        const targets=[];
+        for(const label of requestedLabels){
+            const target=await studioOutputPath(preview.series,label,[source.path]);
+            if(targets.some(other=>samePath(other.output,target.output)))
+                throw new Error('Split destinations must be distinct chapter labels.');
+            targets.push(target);
+        }
+        const outputs=[];
+        try{
+            for(let index=0;index<preview.parts.length;index++){
+                const target=targets[index], part=preview.parts[index];
+                const created=await publishStudioOutput(target.output,
+                    part.pages.map(page=>({filePath:source.path,entryIndex:page.entryIndex})),
+                    preview.series,target.parsed,crypto.randomBytes(8).toString('hex'));
+                outputs.push(created);
+            }
+        }catch(error){
+
+            const incomplete=[];
+            for(const item of outputs.reverse()){
+                try{
+                    const current=await fs.stat(item.path);
+                    if(current.size!==item.size || await recoveryFileIO.sha256(item.path)!==item.sha256)
+                        throw new Error('the new output was modified after publication');
+                    await fs.unlink(item.path);
+                }catch(cleanup){incomplete.push(`${item.path}: ${cleanup.message}`);}
+            }
+            if(incomplete.length)throw new Error(`${error.message}; unable to safely roll back ${incomplete.join('; ')}`);
+            throw error;
+        }
+        for(const output of outputs)recordHistory({category:'edit',action:'studio_split_created',origin:'manual',series:preview.series,
+            filePath:output.path,relatedPath:source.path,
+            summary:`Studio created split chapter ${path.basename(output.path)} (${output.pages} pages) from ${path.basename(source.path)}. Original preserved.`});
+        await scanLibrarySeriesDirectory(preview.series).catch(error=>log(`[STUDIO] Inventory refresh: ${error.message}`,'WARN'));
+        return {success:true,files:outputs.map(item=>({filename:path.basename(item.path),path:item.path,pages:item.pages})),
+            message:`Created ${outputs.length} new chapters (${outputs.map(item=>item.pages).join(', ')} pages). Original chapter preserved.`};
+    });
 }
 
 async function getStudioQueuePage(id, entryIndex) {
@@ -10499,7 +10731,11 @@ module.exports = {
     listBlacklistedImages,
     addStudioQueueItems,
     listStudioQueue,
+    listStudioQueueGroup,
     previewStudioMergeQueue,
+    commitStudioMerge,
+    previewStudioSplit,
+    commitStudioSplit,
     getStudioQueuePage,
     changeStudioQueueItem,
     saveStudioMergeDraft,
@@ -10584,6 +10820,8 @@ module.exports = {
     fetchComicInfoKavitaMetadata,
     getComicInfoPolicy,
     getKavitaConnectionStatus,
+    kavitaManualFullScanStatus,
+    requestKavitaManualFullScan,
     saveKavitaConnection,
     searchKavitaSeries,
     findKavitaSeriesMatch,
