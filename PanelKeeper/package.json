@@ -1,6 +1,6 @@
 {
   "name": "PanelKeeper",
-  "version": "1.12.87",
+  "version": "1.13.5",
   "description": "PanelKeeper is a self-hosted Manga Library Manager for organizing CBZ chapters, managing metadata and covers, automating imports, and maintaining manga collections with inventory, quality control, and recovery tools.",
   "main": "server.js",
   "scripts": {
