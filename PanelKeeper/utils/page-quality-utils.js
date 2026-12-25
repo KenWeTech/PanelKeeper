@@ -91,7 +91,18 @@ function summarizeQuality(result) {
         parts.push(`Duplicate pages (${result.duplicates.length}${visuallySimilar ? `, ${visuallySimilar} visually matching` : ''}): ${pairs.join('; ')}${result.duplicates.length > pairs.length ? ` (+${result.duplicates.length - pairs.length} more pairs)` : ''}. Visual matches need manual review unless explicitly permitted by the selected Automatic QC duplicate handling rules.`);
     }
     if (result.blanks.length) {
+
         parts.push(`Verified blank pages (${result.blanks.length}): ${pageNames(result.blanks)}.`);
+        for (const [tone, description] of [
+            ['white', 'White blank pages'], ['transparent', 'Transparent blank pages'],
+            ['black', 'Solid-black blank pages'], ['solid', 'Other solid-color blank pages']
+        ]) {
+            const matches = result.blanks.filter(item => item.tone === tone);
+            if (matches.length) parts.push(`${description} (${matches.length}): ${pageNames(matches)}.`);
+        }
+        if (result.blanks.some(item => item.tone === 'black' || item.tone === 'solid')) {
+            parts.push('Solid-black and other solid-color blanks require Attention review unless Blank Process without review is enabled.');
+        }
     }
     if (result.total > 0 && result.blacklisted?.length === result.total &&
         !result.broken.length && !result.unverified.length && !result.unsupported.length &&
@@ -111,7 +122,7 @@ function summarizeQuality(result) {
     ].filter(([, count]) => count).map(([name, count]) => `${name === 'broken' && result.total > 0 && count >= result.total ? 'All' : count} ${name}`);
     return counts.length ? `Image findings: ${counts.join(', ')}. ${parts.join(' ')}` : parts.join(' ');
 }
-async function inspectArchive(archivePath, { directory = null, quickScreen = false, shouldCancel = null, blacklistHashes = null, whitelistHashes = null, whitelistVisualIndex = null, blacklistVisualIndex = null } = {}) {
+async function inspectArchive(archivePath, { directory = null, quickScreen = false, shouldCancel = null, blacklistHashes = null, whitelistHashes = null, whitelistVisualIndex = null, blacklistVisualIndex = null, cropBlacklistVisualIndex = null } = {}) {
     const before = await fs.stat(archivePath);
     const index = directory || await zip.readZipDirectory(archivePath);
     const pages = zip.imageEntries(index, { includeUnsupported: true });
@@ -120,7 +131,7 @@ async function inspectArchive(archivePath, { directory = null, quickScreen = fal
         .map((entry, position) => [entry.index, position + 1]));
     const encryptedPages = index.entries.filter(entry => entry.encrypted && !entry.isDirectory &&
         isRecognizedImageExtension(path.posix.extname(entry.name).toLowerCase()));
-    const result = { total: pages.length, broken: [], duplicates: [], blanks: [], blacklisted: [], whitelisted: [], unverified: [], unsupported: [], removable: [], pageHashes: [], safe: true };
+    const result = { total: pages.length, broken: [], duplicates: [], blanks: [], blacklisted: [], cropSuggestions: [], whitelisted: [], unverified: [], unsupported: [], removable: [], pageHashes: [], safe: true };
     if (encryptedPages.length) for (const entry of encryptedPages) {
         result.unverified.push({ name: entry.name, index: entry.index, reason: 'Encrypted page cannot be inspected.' });
     }
@@ -161,7 +172,7 @@ async function inspectArchive(archivePath, { directory = null, quickScreen = fal
 
             if (blacklistId) return { data, hash, blacklistId, blacklistMatchType:'exact' };
 
-            const thumbnail = await thumbnailForPage(data, {includeRatio:Boolean(whitelistVisualIndex?.entries.length || blacklistVisualIndex?.entries.length)});
+            const thumbnail = await thumbnailForPage(data, {includeRatio:Boolean(whitelistVisualIndex?.entries.length || blacklistVisualIndex?.entries.length || cropBlacklistVisualIndex?.entries.length)});
             const possibleTone = possibleBlankToneFromThumbnail(thumbnail.pixels, { channels: 4 });
 
             const checkSolid = Boolean(possibleTone) || thumbnail.insufficientVisualDetail === true;
@@ -171,9 +182,12 @@ async function inspectArchive(archivePath, { directory = null, quickScreen = fal
             const visualWhitelistId = !whitelistId && !blank ? whitelistVisualIndex?.match(thumbnail) || null : null;
             const visualBlacklistId = !blank && !whitelistId && !visualWhitelistId
                 ? blacklistVisualIndex?.match(thumbnail)||null : null;
+            const cropBlacklistId = !blank && !whitelistId && !visualWhitelistId && !visualBlacklistId
+                ? cropBlacklistVisualIndex?.match(thumbnail)||null : null;
             return { data, hash, thumbnail, blank, whitelistId: whitelistId || visualWhitelistId,
                 whitelistMatchType: whitelistId ? 'exact' : visualWhitelistId ? 'visual' : null,
-                blacklistId:visualBlacklistId,blacklistMatchType:visualBlacklistId?'visual':null };
+                blacklistId:visualBlacklistId,blacklistMatchType:visualBlacklistId?'visual':null,
+                cropBlacklistId };
         })().then(value => ({ value }), error => ({ error })));
     };
     try {
@@ -201,7 +215,7 @@ async function inspectArchive(archivePath, { directory = null, quickScreen = fal
             const loaded = await prefetched.get(number);
             prefetched.delete(number);
             if (loaded.error) throw loaded.error;
-            const { data, hash, thumbnail, blacklistId, blacklistMatchType, whitelistId, whitelistMatchType } = loaded.value;
+            const { data, hash, thumbnail, blacklistId, blacklistMatchType, whitelistId, whitelistMatchType, cropBlacklistId } = loaded.value;
             blacklistBloom.add(bloom, hash);
             result.pageHashes.push({index:entry.index, name:entry.name, hash,
                 pageNumber: viewerPageNumbers.get(entry.index) || number + 1,
@@ -220,6 +234,13 @@ async function inspectArchive(archivePath, { directory = null, quickScreen = fal
                 result.blacklisted.push({ name: entry.name, index: entry.index,
                     pageNumber: viewerPageNumbers.get(entry.index) || number + 1,
                     blacklistId, verified: blacklistMatchType !== 'visual', matchType:blacklistMatchType||'exact' });
+                continue;
+            }
+            if(cropBlacklistId && !blank){
+
+                result.blacklisted.push({name:entry.name,index:entry.index,
+                    pageNumber:viewerPageNumbers.get(entry.index)||number+1,
+                    cropBlacklistId,referenceType:'crop-section',verified:false,matchType:'visual'});
                 continue;
             }
             if (whitelistId) result.whitelisted.push({ name:entry.name,index:entry.index,
@@ -289,13 +310,15 @@ async function inspectArchive(archivePath, { directory = null, quickScreen = fal
     const approvedIndices = new Set(result.whitelisted.map(item => item.index));
     const candidates = new Set([
         ...result.duplicates.filter(item => item.adjacent && item.matchType !== 'visual').map(item => item.index),
-        ...result.blanks.filter(item => item.index !== pages[0].index && item.tone !== 'black' && item.verified !== false && item.automaticSafe !== false).map(item => item.index)
+        ...result.blanks.filter(item => item.verified === true && item.automaticSafe === true &&
+            (item.tone === 'white' || item.tone === 'transparent')).map(item => item.index)
     ]);
 
     result.removable = [...candidates].filter(index => !approvedIndices.has(index));
     result.safe = result.total > 0 && !result.blacklisted.length && !result.broken.length && !result.unverified.length && !result.unsupported.length &&
         result.duplicates.every(item => item.adjacent && item.matchType !== 'visual') &&
-        result.blanks.every(item => !approvedIndices.has(item.index) && item.index !== pages[0].index && item.tone !== 'black' && item.verified !== false && item.automaticSafe !== false) &&
+        result.blanks.every(item => !approvedIndices.has(item.index) && item.verified === true &&
+            item.automaticSafe === true && (item.tone === 'white' || item.tone === 'transparent')) &&
         pages.length - result.removable.length >= 1;
     const after = await fs.stat(archivePath);
     if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
@@ -317,6 +340,7 @@ function issueKinds(result) {
     if (result.duplicates.length) issues.push('duplicate_image_pages');
     if (result.blanks.length) issues.push('blank_image_pages');
     if (result.blacklisted?.length) issues.push('blacklisted_image_pages');
+
     if (result.unverified.length) issues.push('unverified_image_pages');
     return issues;
 }
