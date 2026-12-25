@@ -113,6 +113,27 @@ qcDb.exec(`
         created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS qc_crop_blacklist (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sha256 TEXT NOT NULL UNIQUE CHECK (length(sha256)=64),
+        category TEXT NOT NULL DEFAULT 'crop-section',
+        source_path TEXT NOT NULL,
+        source_entry TEXT NOT NULL,
+        entry_index INTEGER NOT NULL,
+        start_y INTEGER NOT NULL,
+        end_y INTEGER NOT NULL,
+        source_width INTEGER NOT NULL,
+        source_height INTEGER NOT NULL,
+        thumbnail BLOB NOT NULL,
+        visual_pixels BLOB,
+        visual_signature TEXT,
+        visual_ratio INTEGER,
+        visual_insufficient INTEGER NOT NULL DEFAULT 0,
+        seen_count INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS qc_image_list_changes (
         revision INTEGER PRIMARY KEY,
         sha256 TEXT NOT NULL CHECK (length(sha256)=64)
