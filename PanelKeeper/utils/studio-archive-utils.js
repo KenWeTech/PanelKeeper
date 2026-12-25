@@ -1,8 +1,13 @@
 'use strict';
 
+ 
+ 
+ 
+ 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const zip = require('./zip-utils');
 
 const EXTENSIONS = new Set(['.jpg','.jpeg','.png','.webp','.gif','.bmp','.avif','.tif','.tiff']);
@@ -16,6 +21,11 @@ const CRC_TABLE=Uint32Array.from({length:256},(_,i)=>{
     let crc=i;for(let n=0;n<8;n++)crc=(crc>>>1)^(crc&1?0xedb88320:0);
     return crc>>>0;
 });
+function studioCrc32(bytes){
+    let crc=0xffffffff;
+    for(const byte of bytes)crc=(crc>>>8)^CRC_TABLE[(crc^byte)&0xff];
+    return (crc^0xffffffff)>>>0;
+}
 async function verifyZipImageCrc(archivePath,entry){
     const stream=await zip.createEntryReadStream(archivePath,entry);
     let size=0,crc=0xffffffff;
@@ -28,6 +38,7 @@ async function verifyZipImageCrc(archivePath,entry){
     if(size!==entry.uncompressedSize||crc!==entry.crc32)
         fail(`image ${entry.name} failed its ZIP CRC/size check. No output was published`);
 }
+
 
 function fail(message) { throw new Error(`Studio archive: ${message}`); }
 function dosTimeDate(date = new Date()) {
@@ -65,9 +76,21 @@ async function preparePage(page, directories) {
     if(!zip.imageEntries(dir,{includeManaged:true,includeUnsupported:true}).some(candidate=>candidate.index===index))
         fail('a selected item is not a chapter image');
     if(entry.uncompressedSize>MAX_UNCOMPRESSED)fail('a selected image exceeds the supported size');
+    if(page.generatedImage!==undefined){
+         
+         
+         
+        const image=page.generatedImage;
+        if(!image || !Buffer.isBuffer(image.bytes) || image.bytes.length<20 || image.bytes.length>32*1024*1024 || image.extension!=='.webp')
+            fail('invalid edited Studio image');
+        const compressed=zlib.deflateRawSync(image.bytes);
+        return {filePath,dir,extension:'.webp',compressed,
+            entry:{...entry,method:8,compressedSize:compressed.length,uncompressedSize:image.bytes.length,crc32:studioCrc32(image.bytes)}};
+    }
     return {filePath,entry,dir,extension:ext};
 }
 
+ 
 async function assembleStudioArchive(pages,stagePath) {
     if(!Array.isArray(pages)||!pages.length||pages.length>MAX_IMAGES)
         fail(`select 1–${MAX_IMAGES} chapter pages`);
@@ -96,7 +119,7 @@ async function assembleStudioArchive(pages,stagePath) {
         const central=[];
         const [time,date]=dosTimeDate();
         for(let i=0;i<prepared.length;i++){
-            const {filePath,entry,dir,extension}=prepared[i];
+            const {filePath,entry,dir,extension,compressed}=prepared[i];
             const name=Buffer.from(`${String(i+1).padStart(6,'0')}${extension}`,'utf8');
             const local=Buffer.alloc(30);
             local.writeUInt32LE(LOCAL_SIG,0);
@@ -123,6 +146,11 @@ async function assembleStudioArchive(pages,stagePath) {
             centralEntry.writeUInt32LE(offset,42);
             central.push(centralEntry,name);
             offset+=30+name.length;
+            if(compressed){
+                await writeAll(output,compressed,offset);
+                offset+=compressed.length;
+                continue;
+            }
             const source=await fsp.open(filePath,'r');
             try{
                 const header=Buffer.alloc(30);
@@ -133,7 +161,9 @@ async function assembleStudioArchive(pages,stagePath) {
                 const extraLength=header.readUInt16LE(28);
                 const start=entry.localOffset+30+originalNameLength+extraLength;
                 if(start+entry.compressedSize>dir.directoryOffset)fail('source ZIP image overlaps its directory');
-
+                 
+                 
+                 
                 await source.close();
                 if(entry.compressedSize){
                     const stream=fs.createReadStream(filePath,{start,end:start+entry.compressedSize-1,highWaterMark:1024*1024});
@@ -157,7 +187,10 @@ async function assembleStudioArchive(pages,stagePath) {
         if(made.entryCount!==prepared.length || made.entries.some((item,i)=>
             item.crc32!==prepared[i].entry.crc32 || item.uncompressedSize!==prepared[i].entry.uncompressedSize))
             fail('staged archive validation failed');
-
+         
+         
+         
+         
         for(const entry of made.entries)await verifyZipImageCrc(stagePath,entry);
         for(const original of snapshot){
             const now=await fsp.stat(original.path);
@@ -169,9 +202,10 @@ async function assembleStudioArchive(pages,stagePath) {
         return {pageCount:prepared.length,bytes:offset,sourceCount:directories.size};
     } finally {
         if(output)await output.close().catch(()=>{});
-
+         
+         
         if(created&&!success)await fsp.unlink(stagePath).catch(()=>{});
     }
 }
 
-module.exports={assembleStudioArchive};
+module.exports={assembleStudioArchive,studioCrc32};
