@@ -35,6 +35,7 @@ const { folderBirthtime } = require('./utils/loose-folder-identity');
 const looseRecoveryCopy = require('./utils/loose-recovery-copy');
 const recoveryFileIO = require('./utils/recovery-file-io');
 const studioArchive = require('./utils/studio-archive-utils');
+const cropSectionMatcher = require('./utils/studio-crop-section-matcher');
 const { getAutomaticQcActions, mayRemoveImagePages, brokenRecoveryDecision, mayArchiveAllBrokenPages, mayArchiveEmptyCbz, hasAutomaticQcActionableIssue, selectSvgIcoImageEntries } = require('./utils/automatic-qc-utils');
 
 const APP_DIR = __dirname;
@@ -85,7 +86,7 @@ const pendingKavitaSeriesScans = new Map();
 const KAVITA_RESCAN_QUIET_MS = 90000;
 let pendingKavitaFlushTimer = null;
 const KAVITA_RESCAN_GROUPS = Object.freeze({
-    imports: new Set(['imported','studio_merge_created','studio_split_created']),
+    imports: new Set(['imported','studio_merge_created','studio_split_created','studio_crop_created']),
     edits: new Set([
         'series_renamed', 'series_merged', 'chapter_renamed', 'special_relocated',
         'qc_chapter_renamed', 'comicinfo_edited', 'comicinfo_update',
@@ -152,8 +153,9 @@ async function resolveKavitaRescanTarget(item, enabledActions) {
     if (!matched) {
         const match = await findKavitaSeriesMatch(item.name);
         if (!match.match || match.ambiguous) {
-            log(`[KAVITA] No unique existing Kavita series matched "${item.name}"; series rescan skipped.`, 'WARN');
-            return null;
+
+            return { name:item.name, actions:enabledActions, unmatched:true,
+                ambiguous:Boolean(match.ambiguous) };
         }
         matched = match.match.id;
     }
@@ -258,6 +260,21 @@ async function requestKavitaLibraryImportScan(libraryId, items, config) {
         summary:`Requested a Kavita library scan for ${items.length} imported series.`,
         details:{libraryId,series:items.map(item=>item.name),triggers:['imports'],force:false}});
 }
+async function requestKavitaUnmatchedImportScan(unmatched, imported, config) {
+
+    const url = new URL(`${config.baseUrl}/api/Library/scan-all`);
+    url.searchParams.set('force','false');
+    await sendKavitaScanRequest({config,url});
+    log(`[KAVITA] Requested one incremental scan of all Kavita libraries for ${imported.length} imported series (${unmatched.length} not yet uniquely matched in Kavita).`);
+    try {
+        activityHistory.record({category:'integration',action:'kavita_scan_requested',origin:'automatic',
+            summary:`Requested an incremental Kavita scan of all libraries for ${imported.length} imported series.`,
+            details:{scope:'all-libraries',force:false,triggers:['imports'],
+                series:imported.map(item=>item.name),unmatchedSeries:unmatched.map(item=>item.name)}});
+    } catch (error) {
+        log(`[KAVITA] Incremental scan was accepted, but History recording failed: ${error.message}`, 'WARN');
+    }
+}
 async function flushKavitaRescans() {
     pendingKavitaFlushTimer = null;
     if (!pendingKavitaSeriesScans.size) return;
@@ -268,12 +285,14 @@ async function flushKavitaRescans() {
     if (!config.baseUrl || !config.apiKey) return;
 
     const resolved = [];
+    const unmatched = [];
     for (const item of pending) {
         const enabledActions = [...item.actions].filter(isKavitaRescanActionEnabled);
         if (!enabledActions.length) continue;
         try {
             const target = await resolveKavitaRescanTarget(item,enabledActions);
-            if (target) resolved.push(target);
+            if (target?.unmatched) unmatched.push(target);
+            else if (target) resolved.push(target);
         } catch (error) {
             log(`[KAVITA] Could not resolve "${item.name}" for scanning: ${error.message}`, 'WARN');
         }
@@ -288,6 +307,24 @@ async function flushKavitaRescans() {
     const configured = Number(getSetting('kavitaRescanLibraryThreshold','4'));
     const libraryScanEnabled = getSetting('kavitaRescanUseLibraryForImports','false') === 'true';
     const threshold = libraryScanEnabled && Number.isSafeInteger(configured) && configured >= 3 && configured <= 250 ? configured : 0;
+    const hasImport = item => item.actions.some(action =>
+        KAVITA_RESCAN_GROUPS.imports.has(action) && isKavitaRescanActionEnabled(action));
+    const imported = [...resolved, ...unmatched].filter(hasImport);
+    const undiscovered = unmatched.filter(hasImport);
+
+    const attemptDiscovery = Boolean(threshold && undiscovered.length && imported.length >= threshold);
+    let discoveryAccepted = false;
+    let discoveryMayHaveBeenAccepted = false;
+    if (attemptDiscovery) {
+        try {
+            await requestKavitaUnmatchedImportScan(undiscovered,imported,config);
+            discoveryAccepted = true;
+        } catch (error) {
+            log(`[KAVITA] Incremental all-library scan for ${undiscovered.length} unmatched imported series was not confirmed: ${error.message}`, 'WARN');
+
+            discoveryMayHaveBeenAccepted = ![400,404,405].includes(error.httpStatus);
+        }
+    }
     const byLibrary = new Map();
     for (const item of resolved) {
         const group = byLibrary.get(item.libraryId) || [];
@@ -299,12 +336,13 @@ async function flushKavitaRescans() {
         const importOnly = group.filter(item => item.actions.length && item.actions.every(action =>
             KAVITA_RESCAN_GROUPS.imports.has(action) && isKavitaRescanActionEnabled(action)));
         const singles = group.filter(item => !importOnly.includes(item));
-        if (threshold && importOnly.length >= threshold) {
+        if (discoveryAccepted || discoveryMayHaveBeenAccepted) {
+
+        } else if (threshold && importOnly.length >= threshold) {
             try {
                 await requestKavitaLibraryImportScan(libraryId,importOnly,config);
             } catch (error) {
                 log(`[KAVITA] Library scan for ${importOnly.length} series was not requested: ${error.message}`, 'WARN');
-
                 if ([400,404,405].includes(error.httpStatus)) singles.push(...importOnly);
             }
         } else singles.push(...importOnly);
@@ -313,6 +351,15 @@ async function flushKavitaRescans() {
             catch (error) { log(`[KAVITA] Series rescan for "${item.name}" was not requested: ${error.message}`, 'WARN'); }
         }
     }
+
+    const remaining = unmatched.filter(item => !hasImport(item) || !discoveryAccepted);
+    if (remaining.length && !discoveryMayHaveBeenAccepted) {
+        const names = remaining.map(item=>`"${item.name}"`).join(', ');
+        log(`[KAVITA] ${remaining.length} changed series have no unique Kavita match: ${names}. ` +
+            `An individual series scan cannot run until Kavita indexes them; ` +
+            `import discovery requires the enabled library-batch option and ${threshold || 'a valid number of'} distinct imported series (currently ${imported.length}).`, 'WARN');
+    }
+
 }
 
 function nowLocal() {
@@ -3425,7 +3472,7 @@ async function addStudioQueueItems(items) {
     return {success:true,added,existing,failed,errors};
 }
 async function listStudioQueue({ page=0, limit=100 }={}) {
-    const size=Math.min(100,Math.max(10,Number(limit)||100));
+    const size=Math.min(100,Math.max(5,Number(limit)||100));
     const total=qcDb.prepare('SELECT COUNT(*) AS count FROM qc_studio_queue').get().count;
     const maxPage=Math.max(0,Math.ceil(total/size)-1);
     const current=Math.max(0,Math.min(maxPage,Number(page)||0));
@@ -3437,6 +3484,92 @@ async function listStudioQueue({ page=0, limit=100 }={}) {
             changed:Boolean(stat && (stat.size!==row.file_size || Math.floor(stat.mtimeMs)!==row.file_mtime))};
     }));
     return {items,total,page:current,pages:maxPage+1,limit:size};
+}
+
+async function moveStudioQueueSelectionToRecovery(ids) {
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100)
+        throw new Error('Select 1–100 queued chapters per Recovery request.');
+    const keys = ids.map(Number);
+    if (new Set(keys).size !== keys.length || keys.some(id => !Number.isSafeInteger(id) || id < 1))
+        throw new Error('Invalid or duplicate Studio queue IDs.');
+    const {sourceRoot, destRoot} = getRoots();
+    if (!destRoot || getPathPresence(destRoot) !== true)
+        throw new Error('The library Recovery storage is unavailable. No files were moved.');
+    await yieldToPipeline();
+    await waitForCoverMutations();
+    beginQcMutation();
+    const moved=[],failed=[],seriesToRescan=new Set();
+    try {
+        const allowed = await Promise.all([sourceRoot,destRoot].filter(Boolean)
+            .map(root => fs.realpath(root).catch(() => null)));
+        const recoveryPath=path.join(path.resolve(destRoot),'.panelkeeper-recovery');
+        const recoveryReal=await fs.realpath(recoveryPath).catch(()=>null);
+        for(const id of keys){
+            try {
+                const row=qcDb.prepare('SELECT * FROM qc_studio_queue WHERE id=?').get(id);
+                if (!row) throw new Error('This chapter is no longer in the Studio queue.');
+                const fullPath=path.resolve(row.path);
+                if(path.extname(fullPath).toLowerCase()!=='.cbz' ||
+                    isWithin(recoveryPath,fullPath) || samePath(recoveryPath,fullPath))
+                    throw new Error('The queued file is not an active CBZ chapter.');
+                const statLink=await fs.lstat(fullPath);
+                if(!statLink.isFile())throw new Error('Only regular CBZ files can be moved to Recovery.');
+                const real=await fs.realpath(fullPath);
+                if(!allowed.some(root=>root && isWithin(root,real) && !samePath(root,real)) ||
+                    (recoveryReal && (isWithin(recoveryReal,real) || samePath(recoveryReal,real))))
+                    throw new Error('The queued file is outside the configured manga folders.');
+                const stat=await fs.stat(fullPath);
+                if(stat.size!==row.file_size || Math.floor(stat.mtimeMs)!==row.file_mtime)
+                    throw new Error('Chapter changed since it was queued. Remove it and queue the current copy.');
+                const libraryFile=isWithin(path.resolve(destRoot),fullPath);
+                const series=(libraryFile ? seriesNameFromPath(fullPath,destRoot) : inferSeriesForFilePath(fullPath))
+                    || row.series || 'Unsorted';
+                const recovered=await createRecoveryForPath(fullPath,series,'available',{
+                    action:'moved_to_recovery',origin:'manual',
+                    reason:'Selected Studio chapter moved to Recovery by the user',
+                    details:{studioQueueId:id,studioOrigin:row.origin}
+                },()=>{
+                    const current=qcDb.prepare('SELECT path,file_size,file_mtime FROM qc_studio_queue WHERE id=?').get(id);
+                    return Boolean(current && samePath(current.path,fullPath) &&
+                        current.file_size===row.file_size && current.file_mtime===row.file_mtime);
+                });
+
+                moved.push({id,recoveryId:recovered.id,filename:path.basename(fullPath)});
+                if(libraryFile && series!=='Unsorted')seriesToRescan.add(series);
+                try {
+                    qcDb.prepare('DELETE FROM qc_studio_queue WHERE id=? AND path=?').run(id,fullPath);
+                    qcDb.prepare('DELETE FROM qc_cache WHERE path=?').run(fullPath);
+                    db.prepare('DELETE FROM processed_files WHERE path=?').run(fullPath);
+                    db.prepare('DELETE FROM chapter_overrides WHERE path=?').run(fullPath);
+                    db.prepare('DELETE FROM cover_insertions WHERE archive_path=?').run(fullPath);
+                    db.prepare('DELETE FROM chapter_cover_insertions WHERE archive_path=?').run(fullPath);
+                    db.prepare("UPDATE file_issues SET status='transferred',updated_at=?,reason=? WHERE path=? AND status='pending'")
+                        .run(new Date().toISOString(),`Moved to Recovery #${recovered.id} from Studio.`,fullPath);
+                } catch(error) {
+                    log(`[STUDIO RECOVERY] Recovery #${recovered.id} succeeded but stale-record cleanup failed: ${error.message}`,'WARN');
+                }
+                log(`[STUDIO → RECOVERY #${recovered.id}] ${fullPath}`);
+            }catch(error){
+                failed.push({id,error:error.message});
+                log(`[STUDIO → RECOVERY] Queue #${id}: ${error.message}`,'WARN');
+            }
+        }
+        if(moved.length){
+            const draft=qcDb.prepare('SELECT source_ids FROM qc_studio_merge_draft WHERE id=1').get();
+            if(draft){
+                try{
+                    const sources=JSON.parse(draft.source_ids);
+                    if(moved.some(item=>sources.includes(item.id)))
+                        qcDb.prepare('DELETE FROM qc_studio_merge_draft WHERE id=1').run();
+                }catch(error){log(`[STUDIO] Could not inspect saved merge draft: ${error.message}`,'WARN');}
+            }
+        }
+        for(const series of seriesToRescan){
+            await scanLibrarySeriesDirectory(series).catch(error=>
+                log(`[STUDIO RECOVERY] Inventory refresh for ${series}: ${error.message}`,'WARN'));
+        }
+    }finally{endQcMutation();}
+    return {success:failed.length===0,count:moved.length,moved,failed};
 }
 
 function saveStudioMergeDraft({ids,pages,page,revision,outputLabel}={}) {
@@ -3610,7 +3743,7 @@ async function studioOutputPath(series,label,sourcePaths=[]) {
     if(await fs.pathExists(output))throw new Error(`Chapter already exists: ${destination.fileName}. Choose an unused chapter label.`);
     return {output,parsed,series:validated.value};
 }
-async function resolveStudioSplitSource(id) {
+async function resolveStudioSplitSource(id, {allowSingle=false}={}) {
     const key=Number(id);
     if(!Number.isSafeInteger(key)||key<=0)throw new Error('Select one queued chapter to split.');
     const row=qcDb.prepare('SELECT * FROM qc_studio_queue WHERE id=?').get(key);
@@ -3626,8 +3759,8 @@ async function resolveStudioSplitSource(id) {
     if(!stat.isFile()||stat.size!==row.file_size||Math.floor(stat.mtimeMs)!==row.file_mtime)
         throw new Error('The source CBZ changed since it was queued. Requeue before splitting.');
     const manifest=await getArchivePageList(real,row.series);
-    if(manifest.pageCount<2||manifest.pageCount>1200)
-        throw new Error('Split requires a chapter with 2–1,200 image pages.');
+    if(manifest.pageCount<(allowSingle?1:2)||manifest.pageCount>1200)
+        throw new Error(allowSingle?'Crop supports chapters with 1–1,200 image pages.':'Split requires a chapter with 2–1,200 image pages.');
     return {row,path:real,manifest};
 }
 
@@ -3756,6 +3889,235 @@ async function commitStudioSplit({id,splitAfter,firstLabel,secondLabel,cuts,labe
     });
 }
 
+const STUDIO_CROP_INPUT_LIMIT=64*1024*1024;
+const STUDIO_CROP_OUTPUT_LIMIT=128*1024*1024;
+const STUDIO_CROP_PIXEL_LIMIT=80000000;
+const STUDIO_CROP_EXTENSIONS=new Set(['.jpg','.jpeg','.png','.webp','.bmp','.avif']);
+const STUDIO_CROP_RETAINED_EXTENSIONS=new Set(['.jpg','.jpeg','.png','.webp','.bmp','.avif','.gif','.tif','.tiff']);
+async function studioCropSource(id) {
+    const source=await resolveStudioSplitSource(id,{allowSingle:true});
+    const unsupported=source.manifest.pages.find(page=>!STUDIO_CROP_RETAINED_EXTENSIONS.has(page.extension));
+    if(unsupported)throw new Error(`This chapter includes unsupported ${unsupported.extension||'unnamed'} pages. Convert those pages before section editing.`);
+
+    const {destRoot}=getRoots();
+    const root=destRoot?await fs.realpath(destRoot).catch(()=>null):null;
+    if(!root||!isWithin(root,source.path)||isWithin(path.join(root,'.panelkeeper-recovery'),source.path))
+        throw new Error('Section removal is available only for queued library chapters. Import the CBZ before editing.');
+    return {id:source.row.id,series:source.row.series,filename:path.basename(source.path),pageCount:source.manifest.pageCount,
+        pages:source.manifest.pages.map(page=>({entryIndex:page.entryIndex,name:page.name,extension:page.extension,
+            previewable:STUDIO_CROP_EXTENSIONS.has(page.extension)&&!page.managedCover,managedCover:page.managedCover}))};
+}
+async function loadStudioCropImage(id,entryIndex){
+    await studioCropSource(id);
+    const source=await resolveStudioSplitSource(id,{allowSingle:true});
+    const index=Number(entryIndex);
+    if(!Number.isSafeInteger(index)||index<0)throw new Error('Choose a valid image page.');
+    const page=source.manifest.pages.find(p=>p.entryIndex===index);
+    if(!page||page.managedCover||!STUDIO_CROP_EXTENSIONS.has(page.extension))
+        throw new Error('The selected page is a protected cover or cannot be edited. Use JPG, PNG, WebP, BMP, or AVIF.');
+    const directory=await zip.readZipDirectory(source.path);
+    const entry=directory.entries[index];
+    if(!entry||entry.encrypted||![0,8].includes(entry.method)||entry.uncompressedSize>STUDIO_CROP_INPUT_LIMIT)
+        throw new Error('This page cannot be safely decoded for section editing.');
+    let bytes=0;const blocks=[];
+    for await(const chunk of await zip.createEntryReadStream(source.path,entry)){
+        bytes+=chunk.length;
+        if(bytes>STUDIO_CROP_INPUT_LIMIT)throw new Error('The selected image exceeds the editing memory limit.');
+        blocks.push(chunk);
+    }
+    if(bytes!==entry.uncompressedSize)throw new Error('The source image changed or is truncated.');
+    const contents=Buffer.concat(blocks);
+    if(studioArchive.studioCrc32(contents)!==entry.crc32)
+        throw new Error('The source image failed ZIP CRC verification. No changes were made.');
+    const metadata=await sharp(contents,{limitInputPixels:STUDIO_CROP_PIXEL_LIMIT,failOn:'error'}).metadata();
+    if(!metadata.width||!metadata.height||metadata.pages>1)
+        throw new Error('Only single-frame images can have sections removed.');
+    const rotated=[5,6,7,8].includes(metadata.orientation);
+    const width=rotated?metadata.height:metadata.width,height=rotated?metadata.width:metadata.height;
+    if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width*height>STUDIO_CROP_PIXEL_LIMIT)
+        throw new Error('The image exceeds Studio section-removal dimensions.');
+    const stat=await fs.stat(source.path);
+    if(stat.size!==source.row.file_size||Math.floor(stat.mtimeMs)!==source.row.file_mtime)
+        throw new Error('The source chapter changed while loading the image.');
+    return {source,page,contents,width,height};
+}
+function validateStudioRemovalRegions(regions,width,height){
+    if(!Array.isArray(regions)||!regions.length||regions.length>24)
+        throw new Error('Choose 1–24 removal sections before previewing.');
+    const sorted=regions.map(region=>({start:region?.start,end:region?.end}));
+    if(sorted.some(r=>!Number.isSafeInteger(r.start)||!Number.isSafeInteger(r.end)||r.start<0||r.end>height||r.end-r.start<2))
+        throw new Error('Each removal section needs whole-pixel start/end positions (at least 2px), within the original page.');
+    sorted.sort((a,b)=>a.start-b.start);
+    for(let i=1;i<sorted.length;i++){
+        if(sorted[i].start<sorted[i-1].end)throw new Error('Removal sections must not overlap. Adjust the boundaries first.');
+    }
+    const removed=sorted.reduce((sum,region)=>sum+region.end-region.start,0);
+    const remaining=height-removed;
+    if(remaining<4)throw new Error('Removal would leave fewer than four image rows. Original remains unchanged.');
+    return {regions:sorted,removed,remaining};
+}
+async function renderStudioCrop({id,entryIndex,regions}={}){
+    const source=await loadStudioCropImage(id,entryIndex);
+    const plan=validateStudioRemovalRegions(regions,source.width,source.height);
+    const kept=[];let offset=0;
+    for(const region of [...plan.regions,{start:source.height,end:source.height}]){
+        if(region.start>offset)kept.push({start:offset,height:region.start-offset});
+        offset=region.end;
+    }
+    let targetY=0;
+    const strips=[];
+
+    for(const strip of kept){
+        const data=await sharp(source.contents,{limitInputPixels:STUDIO_CROP_PIXEL_LIMIT,failOn:'error'})
+            .rotate().extract({left:0,top:strip.start,width:source.width,height:strip.height})
+            .png({compressionLevel:1}).toBuffer();
+        strips.push({input:data,left:0,top:targetY});
+        targetY+=strip.height;
+    }
+    const useWebp=source.width<=16383&&plan.remaining<=16383;
+    const pipeline=sharp({create:{width:source.width,height:plan.remaining,channels:4,background:{r:0,g:0,b:0,alpha:0}},
+        limitInputPixels:STUDIO_CROP_PIXEL_LIMIT}).composite(strips);
+    const rendered=await (useWebp?pipeline.webp({lossless:true,effort:4}):pipeline.png({compressionLevel:6})).toBuffer();
+    if(!rendered.length||rendered.length>STUDIO_CROP_OUTPUT_LIMIT)
+        throw new Error('The edited page exceeds the supported output size. No changes were made.');
+    return {...source,regions:plan.regions,removed:plan.removed,remaining:plan.remaining,
+        rendered,extension:useWebp?'.webp':'.png',contentType:useWebp?'image/webp':'image/png'};
+}
+
+async function prepareCropBlacklistSamples(edited,selectedRegions=edited.regions){
+    const samples=[];
+    for(const region of selectedRegions){
+        const source=await sharp(edited.contents,{limitInputPixels:STUDIO_CROP_PIXEL_LIMIT,failOn:'error'})
+            .rotate().extract({left:0,top:region.start,width:edited.width,height:region.end-region.start})
+            .resize({width:320,height:480,fit:'inside',withoutEnlargement:true})
+            .webp({lossless:true,effort:3}).toBuffer();
+        if(!source.length || source.length>256*1024)throw new Error('Crop section reference exceeds the supported thumbnail limit.');
+        const descriptor=serialiseWhitelistVisual(await thumbnailForPage(source,{includeRatio:true}));
+        if(!descriptor)throw new Error('Could not identify the removed section for the crop blacklist.');
+        samples.push({sha256:crypto.createHash('sha256').update(source).digest('hex'),thumbnail:source,
+            sourcePath:edited.source.path,sourceEntry:edited.page.name,entryIndex:edited.page.entryIndex,
+            start:region.start,end:region.end,width:edited.width,height:edited.height,descriptor});
+    }
+    return samples;
+}
+function recordCropBlacklistSamples(samples){
+    if(!samples.length)return [];
+    const insert=qcDb.prepare(`INSERT INTO qc_crop_blacklist
+        (sha256,source_path,source_entry,entry_index,start_y,end_y,source_width,source_height,
+         thumbnail,visual_pixels,visual_signature,visual_ratio,visual_insufficient,created_at,last_used_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(sha256) DO UPDATE SET seen_count=seen_count+1,last_used_at=excluded.last_used_at`);
+    const fetch=qcDb.prepare('SELECT id FROM qc_crop_blacklist WHERE sha256=?');
+    const date=new Date().toISOString();
+    let introduced=false;
+    const ids=qcDb.transaction(()=>samples.map(sample=>{
+        if(!fetch.get(sample.sha256))introduced=true;
+        insert.run(sample.sha256,sample.sourcePath,sample.sourceEntry,sample.entryIndex,sample.start,sample.end,
+            sample.width,sample.height,sample.thumbnail,sample.descriptor.pixels,sample.descriptor.signature,
+            sample.descriptor.ratio,sample.descriptor.insufficient,date,date);
+        return fetch.get(sample.sha256).id;
+    }))();
+    if(introduced){cropBlacklistVisualCache=null;bumpBlacklistRevision();}
+    return ids;
+}
+
+async function suggestStudioCropSections({id,entryIndices}={}) {
+    const chapter=await studioCropSource(id);
+    if(!Array.isArray(entryIndices)||entryIndices.length<1||entryIndices.length>4 ||
+        new Set(entryIndices).size!==entryIndices.length ||
+        entryIndices.some(value=>!Number.isSafeInteger(value)||value<0))
+        throw new Error('Choose 1–4 distinct chapter pages to scan.');
+    const available=new Set(chapter.pages.filter(page=>page.previewable).map(page=>page.entryIndex));
+    if(entryIndices.some(index=>!available.has(index)))
+        throw new Error('A selected page is protected or cannot be scanned for crop sections.');
+    const byWidth=new Map(), results=[];
+    for(const entryIndex of entryIndices){
+        const page=await loadStudioCropImage(id,entryIndex);
+        let references=byWidth.get(page.width);
+        if(!references){
+            const rows=qcDb.prepare(`SELECT id,thumbnail,source_width,start_y,end_y,visual_insufficient
+                FROM qc_crop_blacklist WHERE source_width=? ORDER BY id DESC`).all(page.width);
+            references=await cropSectionMatcher.prepareCropReferences(rows);
+            byWidth.set(page.width,references);
+        }
+        const matches=await cropSectionMatcher.findCropSectionMatches(page.contents,page.width,page.height,references);
+        results.push({entryIndex,width:page.width,height:page.height,matches});
+    }
+    return {pages:results,suggestedCount:results.reduce((n,page)=>n+page.matches.length,0)};
+}
+function listCropBlacklistSections(){
+    return qcDb.prepare(`SELECT id,sha256,category,source_path,source_entry,entry_index,start_y,end_y,
+        source_width,source_height,seen_count,created_at,last_used_at FROM qc_crop_blacklist
+        ORDER BY id DESC`).all();
+}
+function cropBlacklistThumbnail(id){
+    return qcDb.prepare('SELECT thumbnail FROM qc_crop_blacklist WHERE id=?').get(Number(id))?.thumbnail||null;
+}
+function deleteCropBlacklistSection(id){
+    const item=qcDb.prepare('SELECT * FROM qc_crop_blacklist WHERE id=?').get(Number(id));
+    if(!item)throw new Error('Crop blacklist entry not found.');
+    qcDb.prepare('DELETE FROM qc_crop_blacklist WHERE id=?').run(Number(id));
+    cropBlacklistVisualCache=null;
+    bumpBlacklistRevision();
+    try{recordHistory({category:'image',action:'crop_blacklist_removed',origin:'manual',filePath:item.source_path,
+        summary:`Removed crop section reference #${item.id}. Existing edited CBZ files are unchanged.`,
+        details:{cropBlacklistId:item.id}});}catch(error){log(`[STUDIO CROP] Could not record crop blacklist deletion: ${error.message}`,'WARN');}
+    return {success:true};
+}
+async function commitStudioCrop({id,entryIndex,regions,edits}={}){
+    return withStudioCommit(async()=>{
+        const targets=edits===undefined?[{entryIndex,regions}]:edits;
+        if(!Array.isArray(targets)||!targets.length||targets.length>1200)
+            throw new Error('Choose 1–1,200 edited chapter pages.');
+        const used=new Set(),rendered=[],blacklistSamples=[];
+        let sectionCount=0,rowCount=0,primary=null;
+        for(const target of targets){
+            const index=Number(target?.entryIndex);
+            if(!Number.isSafeInteger(index)||index<0||used.has(index))throw new Error('Duplicate or invalid crop page selection.');
+            used.add(index);
+            if(target.regions?.some(region=>region?.addToBlacklist!==undefined && typeof region.addToBlacklist!=='boolean'))
+                throw new Error('Each crop blacklist selection must be a checkbox value.');
+            const edited=await renderStudioCrop({id,entryIndex:index,regions:target.regions});
+            if(primary && (primary.source.path!==edited.source.path||primary.source.row.id!==edited.source.row.id))
+                throw new Error('All crop pages must belong to the same unchanged queued chapter.');
+            primary||=edited;
+            sectionCount+=edited.regions.length;rowCount+=edited.removed;
+
+            rendered.push({entryIndex:index,image:{bytes:edited.rendered,extension:edited.extension}});
+
+            const referenceRegions=new Set(target.regions.filter(r=>r.addToBlacklist!==false)
+                .map(r=>`${r.start}:${r.end}`));
+            const selected=edited.regions.filter(r=>referenceRegions.has(`${r.start}:${r.end}`));
+            if(selected.length)blacklistSamples.push(...await prepareCropBlacklistSamples(edited,selected));
+        }
+        await waitForLibrarySeriesScan(primary.source.row.series);
+        const current=await fs.stat(primary.source.path);
+        if(current.size!==primary.source.row.file_size||Math.floor(current.mtimeMs)!==primary.source.row.file_mtime)
+            throw new Error('The source chapter changed during editing. Reload the chapter.');
+        const result=await zip.replaceImagePagesInPlace(primary.source.path,rendered,
+            {beforeCommit:()=>createRecoverySnapshotForPath(primary.source.path,primary.source.row.series,'section-removal')});
+
+        let cropBlacklistIds=[];
+        try{cropBlacklistIds=recordCropBlacklistSamples(blacklistSamples);}
+        catch(error){log(`[STUDIO CROP] Edited archive preserved in Recovery #${result.recoveryId}, but saving cropped-section references failed: ${error.message}`,'WARN');}
+        try{recordHistory({category:'edit',action:'studio_sections_removed',origin:'manual',series:primary.source.row.series,
+            filePath:primary.source.path,recoveryId:result.recoveryId,
+            summary:`Removed ${sectionCount} vertical section(s) from ${rendered.length} page(s) (${rowCount} pixel rows). Original saved to Recovery #${result.recoveryId}.`,
+            details:{cropBlacklistIds,editedPageIndices:rendered.map(item=>item.entryIndex),sectionsRemoved:sectionCount}});}
+        catch(error){log(`[STUDIO CROP] History recording failed after a successful edit: ${error.message}`,'WARN');}
+        try{
+            const stats=await fs.stat(primary.source.path);
+            qcDb.prepare('UPDATE qc_studio_queue SET file_size=?,file_mtime=? WHERE id=? AND path=?')
+                .run(stats.size,Math.floor(stats.mtimeMs),primary.source.row.id,primary.source.row.path);
+            await updateEditedArchiveStats(primary.source.path,null,null,primary.source.row.series);
+        }catch(error){log(`[STUDIO CROP] Post-edit cache/inventory refresh failed: ${error.message}`,'WARN');}
+        return {success:true,recoveryId:result.recoveryId,filename:path.basename(primary.source.path),
+            pagesEdited:rendered.length,sectionsRemoved:sectionCount,rowsRemoved:rowCount,
+            cropBlacklistAdded:cropBlacklistIds.length,
+            message:`Removed ${sectionCount} section(s) from ${rendered.length} page(s) of ${path.basename(primary.source.path)}. Original saved to Recovery #${result.recoveryId}.${cropBlacklistIds.length!==blacklistSamples.length?' Some crop references could not be saved.':''}`};
+    });
+}
+
 async function getStudioQueuePage(id, entryIndex) {
     const key=Number(id), index=Number(entryIndex);
     if(!Number.isSafeInteger(key) || key<=0 || !Number.isSafeInteger(index) || index<0)
@@ -3775,6 +4137,29 @@ async function getStudioQueuePage(id, entryIndex) {
     return getArchivePage(real,index);
 }
 
+function removeStudioQueueItems(ids) {
+    if(!Array.isArray(ids) || ids.length<1 || ids.length>100)
+        throw new Error('Select 1–100 Studio queue entries to remove per request.');
+    const keys=ids.map(Number);
+    if(new Set(keys).size!==keys.length || keys.some(id=>!Number.isSafeInteger(id)||id<1))
+        throw new Error('Invalid or duplicate Studio queue IDs.');
+
+    return qcDb.transaction(()=>{
+        const placeholders=keys.map(()=>'?').join(',');
+        const found=qcDb.prepare(`SELECT id FROM qc_studio_queue WHERE id IN (${placeholders})`).all(...keys);
+        if(found.length!==keys.length)throw new Error('A selected Studio queue entry no longer exists. Refresh and try again.');
+        qcDb.prepare(`DELETE FROM qc_studio_queue WHERE id IN (${placeholders})`).run(...keys);
+        const draft=qcDb.prepare('SELECT source_ids FROM qc_studio_merge_draft WHERE id=1').get();
+        if(draft){
+            let sources=[];
+            try{sources=JSON.parse(draft.source_ids);}catch{sources=keys;}
+            if(sources.some(id=>keys.includes(id)))
+                qcDb.prepare('DELETE FROM qc_studio_merge_draft WHERE id=1').run();
+        }
+        return {success:true,count:keys.length,removed:keys};
+    })();
+}
+
 function removeStudioQueueItem(id) {
     const key=Number(id);if (!Number.isSafeInteger(key)||key<=0) throw new Error('Invalid Studio queue item.');
     if (!qcDb.prepare('DELETE FROM qc_studio_queue WHERE id=?').run(key).changes) throw new Error('Studio queue item not found.');
@@ -3785,6 +4170,7 @@ let imageBlacklistCache = null;
 let imageWhitelistCache = null;
 let imageWhitelistVisualCache = null;
 let imageBlacklistVisualCache = null;
+let cropBlacklistVisualCache = null;
 
 function autoLinkLegacyImageVariants(list,rows) {
     const table=list==='blacklist'?'qc_image_blacklist':'qc_image_whitelist';
@@ -3841,7 +4227,7 @@ async function whitelistVisualIndex() {
                         row.visual_ratio = record.ratio;
                         row.visual_insufficient = record.insufficient;
                     }
-                } catch (_) {  }
+                } catch (_) {   }
             }
             autoLinkLegacyImageVariants('whitelist',rows);
             return new VisualWhitelistIndex(rows);
@@ -3867,7 +4253,7 @@ async function blacklistVisualIndex() {
                     update.run(record.pixels,record.signature,record.ratio,record.insufficient,row.id);
                     Object.assign(row,{visual_pixels:record.pixels,visual_signature:record.signature,
                         visual_ratio:record.ratio,visual_insufficient:record.insufficient});
-                } catch (_) {  }
+                } catch (_) {   }
             }
             autoLinkLegacyImageVariants('blacklist',rows);
             return new VisualWhitelistIndex(rows);
@@ -3876,6 +4262,19 @@ async function blacklistVisualIndex() {
         build.catch(()=>{if(imageBlacklistVisualCache===build) imageBlacklistVisualCache=null;});
     }
     return imageBlacklistVisualCache;
+}
+
+async function cropBlacklistVisualIndex() {
+    if(!cropBlacklistVisualCache){
+        const pending=(async()=>{
+            const rows=qcDb.prepare(`SELECT id,id AS family_id,visual_pixels,visual_signature,
+                visual_ratio,visual_insufficient,thumbnail FROM qc_crop_blacklist ORDER BY id`).all();
+            return new VisualWhitelistIndex(rows);
+        })();
+        cropBlacklistVisualCache=pending;
+        pending.catch(()=>{if(cropBlacklistVisualCache===pending)cropBlacklistVisualCache=null;});
+    }
+    return cropBlacklistVisualCache;
 }
 
 function changeImageFamily(list,id,familyId) {
@@ -4248,6 +4647,8 @@ async function removeBlacklistedImagePages(filePath,series,inspection,{automatic
 
     const visualApprovals = await whitelistVisualIndex();
     const visualBlocked = includeVisual ? await blacklistVisualIndex() : null;
+    const cropBlocked = includeVisual && (inspection.blacklisted||[]).some(item=>item.referenceType==='crop-section')
+        ? await cropBlacklistVisualIndex() : null;
     const listRevision = currentBlacklistRevision();
     const familyRevision = currentImageFamilyRevision();
     for (const index of selected) {
@@ -4257,8 +4658,12 @@ async function removeBlacklistedImagePages(filePath,series,inspection,{automatic
         const thumbnail=await thumbnailForPage(bytes,{includeRatio:true});
         if (whitelistHashes().has(hash) || visualApprovals.match(thumbnail))
             throw new Error('A whitelist-approved image is protected. No pages were removed.');
-        if (!allowedHashes.has(hash) && !(includeVisual && visualBlocked?.match(thumbnail)))
-            throw new Error('The visual blacklist suggestion could not be reconfirmed. No pages were removed.');
+        const recorded = (inspection.blacklisted||[]).find(item=>item.index===index);
+        const confirmed = recorded?.referenceType==='crop-section'
+            ? Boolean(includeVisual && recorded.cropBlacklistId && cropBlocked?.match(thumbnail)===recorded.cropBlacklistId)
+            : Boolean(allowedHashes.has(hash) || (includeVisual && visualBlocked?.match(thumbnail)));
+        if(!confirmed)
+            throw new Error('The visual blacklist match could not be reconfirmed against its original reference. No pages were removed.');
     }
     const snapshot=await createRecoverySnapshotForPath(filePath,series,'blacklist-cleanup');
     const after=await fs.stat(filePath);
@@ -4282,6 +4687,8 @@ async function removeBlacklistedImagePages(filePath,series,inspection,{automatic
                 item.matchType==='visual' && selected.includes(item.index)).length,
             removedExactMatches: (inspection.blacklisted||[]).filter(item =>
                 item.matchType!=='visual' && selected.includes(item.index)).length,
+            removedCropReferenceMatches: (inspection.blacklisted||[]).filter(item =>
+                item.referenceType==='crop-section' && selected.includes(item.index)).length,
             backupId:snapshot.id,
             noChapterImagesRemain:Boolean(changed.noChapterImagesRemain),
             resultClassification:changed.noChapterImagesRemain?'empty_image_chapter':null }});
@@ -4299,10 +4706,12 @@ async function inspectPageQualityForPath(filePath, { directory = null, quickScre
     const archive = directory || await zip.readZipDirectory(fullPath);
     const visualIndex = await whitelistVisualIndex();
     const blockedVisualIndex = await blacklistVisualIndex();
+    const cropVisualIndex = await cropBlacklistVisualIndex();
     const imageListRevision = currentBlacklistRevision();
     const quality = await pageQuality.inspectArchive(fullPath, { directory: archive, quickScreen, shouldCancel,
         blacklistHashes: blacklistHashes(), whitelistHashes: whitelistHashes(),
-        whitelistVisualIndex: visualIndex, blacklistVisualIndex: blockedVisualIndex });
+        whitelistVisualIndex: visualIndex, blacklistVisualIndex: blockedVisualIndex,
+        cropBlacklistVisualIndex: cropVisualIndex });
 
     quality.imageListRevision = imageListRevision;
     quality.imageFamilyRevision = currentImageFamilyRevision();
@@ -4403,6 +4812,7 @@ function pageQualityAttentionKind(inspection) {
     if (inspection.broken.length) return 'broken_image_page';
     if (inspection.unverified.length) return 'unverified_image_pages';
     if (inspection.blacklisted?.length) return 'blacklisted_image_pages';
+
     if (inspection.duplicates.length) return 'duplicate_image_pages';
     return 'blank_image_pages';
 }
@@ -8012,8 +8422,11 @@ async function buildArchivePageFindings(fullPath, issueKind = '') {
             ? ' Requires Blank Process without review for automatic removal.'
             : ' Eligible for blank cleanup at any chapter-page position when enabled.'}`);
     }
+
     add(inspection.blacklisted || [], 'blacklisted', 'Blacklisted image', item => item.verified === false
-        ? `Possible visual match to Studio blacklist #${item.blacklistId} · manual selection requires confirmation.`
+        ? item.referenceType==='crop-section'
+            ? `Possible visual blacklist match to removed crop section #${item.cropBlacklistId} · follows the normal visual blacklist review/no-review settings.`
+            : `Possible visual match to Studio blacklist #${item.blacklistId} · manual selection requires confirmation.`
         : `Exact SHA-256 match to Studio blacklist #${item.blacklistId}.`);
     add(inspection.unsupported, 'unsupported', 'Unsupported format', item => item.reason || 'This image format is not inspected.');
     const relatedSourceEntries = [...new Set(inspection.duplicates.map(item => item.duplicateOfIndex))].filter(Number.isInteger);
@@ -8026,7 +8439,7 @@ async function buildArchivePageFindings(fullPath, issueKind = '') {
 }
 
 const attentionPageIssueKinds = new Set(['broken_image_page', 'unverified_image_pages',
-    'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages',
+    'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'crop_blacklist_suggestion',
     'unsupported_image_format', 'empty_image_chapter']);
 async function getIssueArchivePageFindings(issueId) {
     const { issue, fullPath } = resolveIssueArchive(issueId);
@@ -10731,11 +11144,19 @@ module.exports = {
     listBlacklistedImages,
     addStudioQueueItems,
     listStudioQueue,
+    moveStudioQueueSelectionToRecovery,
     listStudioQueueGroup,
     previewStudioMergeQueue,
     commitStudioMerge,
     previewStudioSplit,
     commitStudioSplit,
+    studioCropSource,
+    suggestStudioCropSections,
+    renderStudioCrop,
+    commitStudioCrop,
+    listCropBlacklistSections,
+    cropBlacklistThumbnail,
+    deleteCropBlacklistSection,
     getStudioQueuePage,
     changeStudioQueueItem,
     saveStudioMergeDraft,
@@ -10744,6 +11165,7 @@ module.exports = {
     moveStudioQueueItem,
     groupStudioQueueItems,
     removeStudioQueueItem,
+    removeStudioQueueItems,
     blacklistedImageThumbnail,
     editBlacklistedImage,
     deleteBlacklistedImage,

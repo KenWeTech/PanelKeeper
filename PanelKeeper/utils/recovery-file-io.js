@@ -5,6 +5,14 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+async function syncFileWhenSupported(handle,{platform=process.platform}={}) {
+    try { await handle.sync(); return true; }
+    catch (error) {
+        if(platform==='win32' && ['EPERM','ENOTSUP','EOPNOTSUPP','EINVAL','ENOSYS'].includes(error.code))return false;
+        throw error;
+    }
+}
+
 function stagingPath(target) {
     return `${target}.pk-verifying-${process.pid}-${crypto.randomBytes(8).toString('hex')}.tmp`;
 }
@@ -38,7 +46,7 @@ async function copyVerifiedFile(source, target) {
     try {
         await fsp.copyFile(source, stage, fs.constants.COPYFILE_EXCL);
         const handle = await fsp.open(stage, 'r+');
-        try { await handle.sync(); } finally { await handle.close(); }
+        try { await syncFileWhenSupported(handle); } finally { await handle.close(); }
         const initial = await verifyMatchingFile(source, stage);
         const after = await regularFile(source);
         if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ino !== after.ino) {
@@ -61,7 +69,7 @@ async function copyVerifiedFile(source, target) {
                         offset += bytesWritten;
                     }
                 }
-                await output.sync();
+                await syncFileWhenSupported(output);
             } finally { await output.close(); }
         }
         const final = await verifyMatchingFile(source, target, initial);
@@ -79,7 +87,7 @@ async function copyVerifiedFile(source, target) {
         throw error;
     } finally {
         try { await fsp.unlink(stage); }
-        catch (error) { if (error.code !== 'ENOENT') {  } }
+        catch (error) { if (error.code !== 'ENOENT') {   } }
     }
 }
 
@@ -91,4 +99,4 @@ async function unlinkUnchangedSource(source, expected) {
     await fsp.unlink(source);
 }
 
-module.exports = { sha256, verifyMatchingFile, copyVerifiedFile, unlinkUnchangedSource };
+module.exports = { sha256, verifyMatchingFile, copyVerifiedFile, unlinkUnchangedSource, syncFileWhenSupported };

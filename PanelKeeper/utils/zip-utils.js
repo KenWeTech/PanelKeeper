@@ -518,12 +518,14 @@ async function compareImageCoverage(sourcePath, sourceDirectory, libraryPath, li
     }
     const libraryQuality = await quality.inspectArchive(libraryPath, { directory: libraryDirectory });
     const problem = q => q.broken.length || q.unverified.length || q.unsupported.length || q.duplicates.length || q.blanks.length;
-    if (problem(sourceQuality) || problem(libraryQuality)) {
-        return { relation: 'ambiguous', reason: summarizeComparisonQuality(sourceQuality, libraryQuality), qualityReview: true,
-            sourcePageCount: sourceQuality.total, libraryPageCount: libraryQuality.total };
-    }
+    const qualityReview = Boolean(problem(sourceQuality) || problem(libraryQuality));
+    const qualityConflict = () => ({ relation: 'ambiguous',
+        reason: summarizeComparisonQuality(sourceQuality, libraryQuality), qualityReview: true,
+        sourcePageCount: sourceQuality.total, libraryPageCount: libraryQuality.total });
     const sourcePages = imageEntries(sourceDirectory);
     const libraryPages = imageEntries(libraryDirectory);
+
+    if (qualityReview && sourcePages.length !== libraryPages.length) return qualityConflict();
     const maxPages = Math.max(1, Number(options.maxPages) || 600);
     const maxVerifyBytes = Math.max(1, Number(options.maxVerifyBytes) || 1024 * 1024 * 1024);
 
@@ -540,6 +542,7 @@ async function compareImageCoverage(sourcePath, sourceDirectory, libraryPath, li
     if (sourcePages.length === libraryPages.length) {
         const sourceMatches = findOrderedSubsequence(sourcePages, libraryPages);
         if (!sourceMatches || sourceMatches.length !== libraryPages.length) {
+            if (qualityReview) return qualityConflict();
             return { relation: 'ambiguous', reason: 'The image sequences differ; they cannot be safely ranked automatically.', sourcePageCount: sourcePages.length, libraryPageCount: libraryPages.length };
         }
         shorter = sourcePages;
@@ -578,6 +581,7 @@ async function compareImageCoverage(sourcePath, sourceDirectory, libraryPath, li
         const shortHash = await hashEntry(shortPath, shorter[index]);
         const longHash = await hashEntry(longPath, longer[indexes[index]]);
         if (shortHash !== longHash) {
+            if (qualityReview) return qualityConflict();
             return { relation: 'ambiguous', reason: 'ZIP metadata matched but image-content verification did not.', sourcePageCount: sourcePages.length, libraryPageCount: libraryPages.length };
         }
     }
@@ -1119,6 +1123,135 @@ async function convertJxlPagesInPlace(filePath, { beforeCommit, encodeEntry, onS
     }
 }
 
+async function syncStudioTempFile(handle, {platform=process.platform}={}) {
+    try {await handle.sync();return true;}
+    catch(error){
+
+        if(platform==='win32' && ['EPERM','ENOTSUP','EINVAL','ENOSYS'].includes(error.code))return false;
+        throw error;
+    }
+}
+async function replaceImagePagesInPlace(filePath, replacements, {beforeCommit}={}) {
+    const archivePath=path.resolve(filePath);
+    const dir=await readZipDirectory(archivePath);
+    const originalStat=await fsp.stat(archivePath);
+    if(originalStat.size!==dir.fileSize||originalStat.mtimeMs!==dir.mtimeMs)throw zipError('The source changed during inspection.');
+    if(!Array.isArray(replacements)||!replacements.length||replacements.length>1200)
+        throw zipError('Choose 1–1,200 chapter pages to edit at once.');
+    const imagePages=imageEntries(dir,{includeManaged:true,includeUnsupported:true});
+    const changes=new Map();let totalSize=0;
+    for(const replacement of replacements){
+        const index=Number(replacement?.entryIndex),image=replacement?.image,old=dir.entries[index];
+        if(!Number.isSafeInteger(index)||index<0||changes.has(index)||!old||old.index!==index||old.isDirectory||old.encrypted||![0,8].includes(old.method))
+            throw zipError('Invalid or duplicate Studio page entry; the chapter was not changed.');
+        if(!image||!Buffer.isBuffer(image.bytes)||image.bytes.length<20||image.bytes.length>128*1024*1024||!['.webp','.png'].includes(image.extension))
+            throw zipError('Invalid lossless replacement image.');
+        const webp=image.bytes.subarray(0,4).equals(Buffer.from('RIFF'))&&image.bytes.subarray(8,12).equals(Buffer.from('WEBP'));
+        const png=image.bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));
+        if(image.extension==='.webp'?!webp:!png)throw zipError('Replacement image format does not match its contents.');
+        if(!imagePages.some(item=>item.index===index)||isManagedFirstImage(old.name))
+            throw zipError('Managed cover or non-image entry cannot be edited.');
+        const newName=old.name.replace(/\.[^.\/]+$/i,image.extension);
+        if(dir.entries.some(entry=>entry.index!==index&&!replacements.some(other=>Number(other?.entryIndex)===entry.index)&&entry.name.toLowerCase()===newName.toLowerCase()))
+            throw zipError(`The edited page name collides with an existing entry: ${newName}.`);
+        changes.set(index,{image,old,newName});totalSize+=image.bytes.length;
+    }
+    if(totalSize>512*1024*1024)throw zipError('The combined replacement images exceed the 512MB edit limit.');
+    const targetNames=new Set();
+    for(const entry of dir.entries){
+        const name=(changes.get(entry.index)?.newName||entry.name).toLowerCase();
+        if(targetNames.has(name))throw zipError(`Edited image names collide: ${name}.`);
+        targetNames.add(name);
+    }
+    if(typeof beforeCommit!=='function')throw zipError('Recovery callback is required before page editing.');
+    if(dir.entries.some(entry=>entry.encrypted))throw zipError('Encrypted CBZ entries cannot be safely edited.');
+    const sorted=[...dir.entries].sort((a,b)=>a.localOffset-b.localOffset);
+    if(sorted.some((entry,i)=>entry.localOffset>=dir.directoryOffset||(i>0&&entry.localOffset<=sorted[i-1].localOffset)))
+        throw zipError('Unsupported shared or invalid ZIP offsets.');
+    const temp=`${archivePath}.pk-section-${process.pid}-${crypto.randomBytes(5).toString('hex')}.tmp`;
+    const swap=`${archivePath}.pk-section-old-${process.pid}-${crypto.randomBytes(5).toString('hex')}.bak`;
+    let ownsTemp=false;
+    try {
+        await fsp.writeFile(temp,Buffer.alloc(0),{flag:'wx'});ownsTemp=true;
+        const centralByIndex=new Map();let srcOffset=0,dstOffset=0;
+        for(let i=0;i<sorted.length;i++){
+            const entry=sorted[i];
+            const end=(i+1<sorted.length)?sorted[i+1].localOffset:dir.directoryOffset;
+            if(end<=entry.localOffset||entry.localOffset<srcOffset)throw zipError('Invalid ZIP entry offsets.');
+            if(entry.localOffset>srcOffset){await copyRange(archivePath,temp,srcOffset,entry.localOffset);dstOffset+=entry.localOffset-srcOffset;}
+            const offset=dstOffset;
+            if(changes.has(entry.index)){
+                const {newName,image}=changes.get(entry.index);
+                const created=createStoredZipEntry(newName,image.bytes);
+                const oldCentral=dir.centralBuffer.subarray(entry.centralStart,entry.centralEnd);
+                oldCentral.copy(created.localRecord,10,12,16);
+                oldCentral.copy(created.centralRecord,12,12,16);
+                created.centralRecord.writeUInt32LE(offset,42);
+                await fsp.appendFile(temp,created.localRecord);
+                dstOffset+=created.localRecord.length;
+                centralByIndex.set(entry.index,created.centralRecord);
+            }else{
+                await copyRange(archivePath,temp,entry.localOffset,end);
+                dstOffset+=end-entry.localOffset;
+                const central=Buffer.from(dir.centralBuffer.subarray(entry.centralStart,entry.centralEnd));
+                central.writeUInt32LE(offset,42);centralByIndex.set(entry.index,central);
+            }
+            srcOffset=end;
+        }
+        const central=Buffer.concat([...dir.entries.map(entry=>centralByIndex.get(entry.index)),dir.centralBuffer.subarray(dir.centralParsedLength)]);
+        if(dstOffset>0xffffffff||central.length>0xffffffff)throw zipError('Edited CBZ would exceed standard ZIP size limits.');
+        await fsp.appendFile(temp,central);
+        const tailStart=dir.directoryOffset+dir.directorySize;
+        if(tailStart<dir.eocdAbsolute)await copyRange(archivePath,temp,tailStart,dir.eocdAbsolute);
+        const eocd=Buffer.from(dir.eocd);eocd.writeUInt32LE(central.length,12);eocd.writeUInt32LE(dstOffset,16);
+        await fsp.appendFile(temp,eocd);await fsp.appendFile(temp,dir.comment);
+        const checked=await readZipDirectory(temp);
+        if(checked.entries.length!==dir.entries.length)throw zipError('Edited CBZ entry count changed.');
+        for(const entry of dir.entries){
+            const actual=checked.entries[entry.index];
+            if(changes.has(entry.index)){
+                const {newName,image}=changes.get(entry.index);
+                if(actual.name!==newName||actual.crc32!==crc32(image.bytes)||actual.uncompressedSize!==image.bytes.length)
+                    throw zipError('Edited image verification failed.');
+            }else if(actual.name!==entry.name||actual.crc32!==entry.crc32||actual.uncompressedSize!==entry.uncompressedSize||actual.compressedSize!==entry.compressedSize||actual.method!==entry.method)
+                throw zipError(`Untouched CBZ entry changed: ${entry.name}.`);
+        }
+
+        for(const [index,{image}] of changes){
+            const parts=[];let readSize=0;
+            for await(const chunk of await createEntryReadStream(temp,checked.entries[index])){
+                readSize+=chunk.length;if(readSize>image.bytes.length)throw zipError('Replacement image length mismatch');
+                parts.push(chunk);
+            }
+            if(readSize!==image.bytes.length||!Buffer.concat(parts).equals(image.bytes))throw zipError('Replacement page data mismatch.');
+        }
+        const handle=await fsp.open(temp,'r');try{await syncStudioTempFile(handle);}finally{await handle.close();}
+        const now=await fsp.stat(archivePath);
+        if(now.size!==dir.fileSize||now.mtimeMs!==dir.mtimeMs||now.ctimeMs!==originalStat.ctimeMs||now.ino!==originalStat.ino)
+            throw zipError('Source CBZ changed while the replacement was prepared.');
+        const recovery=await beforeCommit();
+        if(!recovery?.id||!recovery.backupPath)throw zipError('Verified Recovery copy is required. No changes committed.');
+
+        const after=await fsp.stat(archivePath);
+        if(after.size!==now.size||after.mtimeMs!==now.mtimeMs||after.ctimeMs!==now.ctimeMs||after.ino!==now.ino)
+            throw zipError('Source CBZ changed during Recovery backup. Original was left untouched.');
+        await fsp.rename(archivePath,swap);
+        try{await fsp.rename(temp,archivePath);ownsTemp=false;}
+        catch(error){
+            try{await fsp.rename(swap,archivePath);}catch(rollback){
+                throw zipError(`CRITICAL: Studio replacement failed and rollback failed. Original is at ${swap}; Recovery #${recovery.id} is intact. ${rollback.message}`);
+            }
+            throw error;
+        }
+        await fsp.unlink(swap).catch(()=>{});
+        return {changed:true,recoveryId:recovery.id,pageNames:[...changes.values()].map(item=>item.newName),pageName:changes.values().next().value.newName};
+    }finally{if(ownsTemp)await fsp.unlink(temp).catch(()=>{});}
+}
+
+async function replaceImagePageInPlace(filePath,entryIndex,image,options={}) {
+    return replaceImagePagesInPlace(filePath,[{entryIndex,image}],options);
+}
+
 module.exports = {
     readZipDirectory,
     readComicInfoText,
@@ -1141,5 +1274,8 @@ module.exports = {
     isManagedFirstImage,
     mimeTypeForImage,
     convertJxlPagesInPlace,
+    replaceImagePageInPlace,
+    replaceImagePagesInPlace,
+    syncStudioTempFile,
     zipError
 };
