@@ -582,7 +582,7 @@ app.get('/api/mappings', (req, res) => {
                     destinationChapterCount = fs.readdirSync(destinationPath, { withFileTypes: true })
                         .filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.cbz').length;
                 }
-            } catch (_) {  }
+            } catch (_) {   }
             const normalizedSources = sourcePaths.length ? sourcePaths : (sourcePath ? [{ id: null, source_folder: row.source_folder, source_path: sourcePath, source_file_count: row.source_file_count, last_seen: row.source_last_seen }] : []);
             return {
                 ...row,
@@ -898,10 +898,32 @@ app.post('/api/studio/queue/preview', asyncRoute(async (req,res)=>res.json(await
 app.post('/api/studio/queue/merge', asyncRoute(async (req,res)=>res.json(await manager.commitStudioMerge({outputLabel:req.body?.outputLabel}))));
 app.post('/api/studio/queue/split/preview', asyncRoute(async (req,res)=>res.json(await manager.previewStudioSplit({id:req.body?.id,splitAfter:req.body?.splitAfter,cuts:req.body?.cuts}))));
 app.post('/api/studio/queue/split', asyncRoute(async (req,res)=>res.json(await manager.commitStudioSplit({id:req.body?.id,splitAfter:req.body?.splitAfter,cuts:req.body?.cuts,labels:req.body?.labels,firstLabel:req.body?.firstLabel,secondLabel:req.body?.secondLabel}))));
+
+app.get('/api/studio/queue/crop/source/:id', asyncRoute(async (req,res)=>res.json(await manager.studioCropSource(req.params.id))));
+app.post('/api/studio/queue/crop/suggest', asyncRoute(async (req,res)=>res.json(await manager.suggestStudioCropSections({id:req.body?.id,entryIndices:req.body?.entryIndices}))));
+app.post('/api/studio/queue/crop/preview', asyncRoute(async (req,res)=>{
+    const page=await manager.renderStudioCrop({id:req.body?.id,entryIndex:req.body?.entryIndex,regions:req.body?.regions});
+    res.setHeader('Content-Type',page.contentType);res.setHeader('Cache-Control','private, no-store');
+    res.setHeader('Content-Length',String(page.rendered.length));res.end(page.rendered);
+}));
+app.post('/api/studio/queue/crop', asyncRoute(async (req,res)=>res.json(await manager.commitStudioCrop({id:req.body?.id,entryIndex:req.body?.entryIndex,regions:req.body?.regions,edits:req.body?.edits}))));
+app.get('/api/studio/blacklist/crop', (req,res)=>{
+    try{res.json({items:manager.listCropBlacklistSections()});}catch(error){sendError(res,error);}
+});
+app.get('/api/studio/blacklist/crop/:id/thumbnail', (req,res)=>{
+    const thumb=manager.cropBlacklistThumbnail(req.params.id);
+    if(!thumb){res.status(404).end();return;}
+    res.setHeader('Content-Type','image/webp');res.setHeader('Cache-Control','private, no-store');res.end(thumb);
+});
+app.delete('/api/studio/blacklist/crop/:id',(req,res)=>{
+    try{res.json(manager.deleteCropBlacklistSection(req.params.id));}catch(error){sendError(res,error,400);}
+});
+
 app.get('/api/studio/queue/:id/pages/:index', asyncRoute(async (req,res)=> {
     await streamArchiveEntry(res, await manager.getStudioQueuePage(req.params.id,req.params.index));
 }));
 app.post('/api/studio/queue', asyncRoute(async (req,res)=>res.json(await manager.addStudioQueueItems(req.body?.items))));
+app.post('/api/studio/queue/recovery', asyncRoute(async (req,res)=>res.json(await manager.moveStudioQueueSelectionToRecovery(req.body?.ids))));
 app.post('/api/studio/queue/group', (req,res)=>{
     try {res.json(manager.groupStudioQueueItems(req.body?.ids,req.body?.action));}catch(error){sendError(res,error,400);}
 });
@@ -910,6 +932,9 @@ app.post('/api/studio/queue/:id/move', (req,res)=>{
 });
 app.post('/api/studio/queue/:id', (req,res)=>{
     try {res.json(manager.changeStudioQueueItem(req.params.id,{intent:req.body?.intent}));}catch(error){sendError(res,error,400);}
+});
+app.delete('/api/studio/queue', (req,res)=>{
+    try {res.json(manager.removeStudioQueueItems(req.body?.ids));}catch(error){sendError(res,error,400);}
 });
 app.delete('/api/studio/queue/:id', (req,res)=>{
     try {res.json(manager.removeStudioQueueItem(req.params.id));}catch(error){sendError(res,error,400);}
@@ -1267,12 +1292,12 @@ async function recheckIssueRecord(issueId) {
     }
     try {
         const inspectedArchive = await manager.zip.readZipDirectory(issue.path);
-        if (['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'unsupported_image_format'].includes(issue.kind)) {
+        if (['broken_image_page', 'unverified_image_pages', 'duplicate_image_pages', 'blank_image_pages', 'blacklisted_image_pages', 'crop_blacklist_suggestion', 'unsupported_image_format'].includes(issue.kind)) {
             const quality = await manager.inspectPageQualityForPath(issue.path, { directory: inspectedArchive });
             const found = require('./utils/page-quality-utils').issueKinds(quality);
             if (quality.unsupported?.length) found.unshift('unsupported_image_format');
             if (found.length) {
-                const priority = ['unsupported_image_format','broken_image_page', 'unverified_image_pages', 'blacklisted_image_pages', 'duplicate_image_pages', 'blank_image_pages'];
+                const priority = ['unsupported_image_format','broken_image_page', 'unverified_image_pages', 'blacklisted_image_pages', 'crop_blacklist_suggestion', 'duplicate_image_pages', 'blank_image_pages'];
                 const kind = priority.find(k => found.includes(k));
                 db.prepare('UPDATE file_issues SET kind=?, reason=?, updated_at=? WHERE id=?')
                     .run(kind, quality.summary, new Date().toISOString(), issue.id);
