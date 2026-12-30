@@ -128,6 +128,23 @@
             toast(`Copied: ${text}`);
         }catch{toast('Copy failed. Select the series name and copy it manually.');}
     }
+    let healthPollSequence=0;
+    async function updateServerPill(){
+        const seq=++healthPollSequence;
+        try{
+            const status=await fetchJson('/api/health');
+            if(seq!==healthPollSequence)return;
+            const pill=$('serverPill');
+            pill.className=status.running?'server-pill running':'server-pill good';
+            $('serverPillText').textContent=status.running?'Pipeline running':'Server online';
+            pill.title=status.running?'The processing pipeline is currently active.':'PanelKeeper server is online.';
+        }catch{
+            if(seq!==healthPollSequence)return;
+            $('serverPill').className='server-pill bad';
+            $('serverPillText').textContent='Server not responding';
+            $('serverPill').title='PanelKeeper server is not responding.';
+        }
+    }
     function updateStats(data){
         $('sum-series').textContent=number(data.stats?.seriesWithGaps);
         $('sum-missing').textContent=number(data.stats?.missing);
@@ -474,8 +491,9 @@
     window.addEventListener('scroll', updateBackToTop, {passive:true});
     backToTop.addEventListener('click',()=>window.scrollTo({top:0,behavior:'smooth'}));
     updateBackToTop();
-    setInterval(()=>{if(document.visibilityState==='visible')load(false);},20000);
-    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')load(false);});
+    setInterval(()=>{if(document.visibilityState==='visible'){load(false);updateServerPill();}},20000);
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){load(false);updateServerPill();}});
     pollInventoryProgress();
+    updateServerPill();
     load(true);
 })();
