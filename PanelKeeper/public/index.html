@@ -319,8 +319,10 @@
         .overview-links { display:flex; flex-wrap:wrap; gap:9px; }
         .library-layout { display:grid; grid-template-columns:minmax(280px, .9fr) minmax(0, 1.5fr); gap:16px; align-items:start; }
         .library-list { display:grid; gap:6px; max-height:68vh; overflow:auto; border:1px solid var(--border); border-radius:9px; background:var(--panel-2); padding:8px; scrollbar-gutter:stable; }
-        .library-series-row { width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; text-align:left; padding:11px 12px; background:#0b1119; border:1px solid var(--border); border-radius:9px; color:var(--text); }
+        .library-series-row { width:100%; display:grid; grid-template-columns:minmax(0,1fr); gap:7px; align-items:center; text-align:left; padding:11px 12px; background:#0b1119; border:1px solid var(--border); border-radius:9px; color:var(--text); }
         .library-series-row.active { border-color:var(--accent); background:#102030; }
+         .library-series-row>span {min-width:0;}
+        .library-series-row>.toolbar {justify-content:flex-start!important;}
         .library-series-row strong { display:block; overflow-wrap:anywhere; }
         .library-series-meta { color:var(--muted); font-size:11px; line-height:1.45; margin-top:4px; }
         #studioWorkQueue[hidden], #archiveEditorStudio[hidden] { display:none !important; }
@@ -494,6 +496,18 @@
         @media(max-width:760px){.studio-split-controls{grid-template-columns:1fr;}}
         .studio-draft-zoom {display:block;width:100%;padding:0;border:0;background:transparent;cursor:zoom-in;}
         .studio-draft-zoom:focus-visible {outline:2px solid var(--accent);outline-offset:3px;}
+        .library-kavita-matching{margin:0 0 13px;border:1px solid var(--border);border-radius:8px;background:var(--panel-2)}
+        .library-kavita-matching[hidden]{display:none!important}
+        .library-kavita-matching>summary{padding:11px 13px;font-weight:800;cursor:pointer}
+        .library-kavita-match-body{padding:0 13px 13px;display:grid;gap:8px}
+        .library-kavita-series-match{padding:12px;border:1px solid var(--border);border-radius:7px;background:var(--panel-2);margin:0 0 13px}
+        .library-kavita-series-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+        .library-kavita-series-match .toolbar{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+        .library-kavita-series-match .toolbar input{flex:1 1 190px;width:auto;min-width:100px}
+        .library-kavita-choice{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-top:9px}
+        .library-kavita-choice select{flex:1 1 250px;min-width:0}
+        .library-kavita-choice[hidden]{display:none!important}
+        .library-kavita-series-match [hidden]{display:none!important}
         .studio-queue-row.is-grouped{border-color:#566b89;}
         .studio-group-preview{font-weight:700;}
         .studio-merge-draft-page .work-meta { overflow-wrap:anywhere; }
@@ -1053,13 +1067,15 @@
         .archive-finding-controls label { display:inline-flex; align-items:center; gap:5px; }
         .archive-page-choice { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:7px 0; }
     </style>
+<link rel="stylesheet" href="/page-switcher.css?v=1.14.30">
+<script src="/page-switcher.js?v=1.14.30" defer></script>
 </head>
 <body>
     <header class="app-header">
         <div class="header-inner">
             <div class="brand">
                 <button class="brand-mark" type="button" onclick="goHome()" title="Reload PanelKeeper" aria-label="Reload PanelKeeper">P</button>
-                <div><h1>PanelKeeper</h1><div class="brand-subtitle">Manga Library Manager</div></div>
+                <div><h1><button class="page-switcher-trigger" type="button" data-page-switcher aria-haspopup="dialog" title="Choose a PanelKeeper page">PanelKeeper <span aria-hidden="true">⌄</span></button></h1><div class="brand-subtitle">Manga Library Manager</div></div>
             </div>
             <div class="header-status" role="group" aria-label="Server and queue status; scroll horizontally to see all statuses" tabindex="0">
                 <span id="serverPill" class="pill"><span class="dot"></span>Checking server…</span>
@@ -1072,7 +1088,6 @@
 
     <main class="shell">
         <nav class="tabs" aria-label="Main navigation">
-            <a class="tab wanted-nav-shortcut" href="/wanted" title="Wanted Chapters" aria-label="Open Wanted Chapters"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg></a>
             <button class="tab active" data-target="overview">Overview</button>
             <button class="tab" data-target="matcher">Series Mapper</button>
             <button class="tab" data-target="comicinfo">Metadata</button>
@@ -1351,8 +1366,8 @@
                         <div id="selectedSourceLabel" class="notice">Select a source folder on the left to begin.</div>
                         <div class="field"><label for="destSearch">Find an existing library series</label><input id="destSearch" type="search" autocomplete="off" placeholder="Filter 300+ library folders…"><label for="destSelect" style="margin-top:8px">Select matching library series</label><select id="destSelect" size="1"><option value="">-- Select an existing series --</option></select><div class="field-help">The list remains selectable; search simply narrows it. Similar translations and alternate release names stay visible until filtered.</div></div>
                         <div class="field"><label for="newDestInput">Or create/use a new target folder name</label><div class="cover-import-row"><input id="newDestInput" type="text" autocomplete="off" placeholder="Leave blank to use the selected library series"><button class="secondary small-button" type="button" onclick="pullSourceTitleForMapping()" title="Copy the selected download folder title into the new series title">Pull Source Title</button></div><div class="field-help">Copies the selected source title into this field for a new series; edit it before saving if necessary. Does not overwrite your typing automatically.</div></div>
-                        <div class="field"><label for="mappingVolumeMode">Volume handling for this manga</label><select id="mappingVolumeMode"><option value="">Keep existing setting (new manga defaults to Off)</option><option value="off">Off · chapters only</option><option value="volume-chapters">Volumes + Chapters · separate chapter numbers by volume</option><option value="volume-only">Whole Volumes · each CBZ represents a volume</option></select><div class="field-help">This setting affects only the selected destination manga. It is never global. Kavita-style markers such as Vol. 2, v2, Tome 2, S01, 卷2, 2巻, 권2, เล่ม 2, and Том 2 are recognized when enabled.</div></div>
-                        <div class="field"><label for="mappingIgnoredTerms">Per-series ignored words / phrases</label><textarea id="mappingIgnoredTerms" rows="3" placeholder="eng-li&#10;translated by Example Team"></textarea><div id="mappingIgnoredTermsStatus" class="field-help" aria-live="polite">Choose a destination manga to load its saved per-series rules.</div><div class="field-help">Enter one word or phrase per line. These rules apply to this destination manga across all mapped source folders. They are never copied into the global list. PanelKeeper combines the lists only while processing or checking this manga. Matching is case-insensitive and uses complete words and phrases.</div></div>
+                        <div class="field"><label for="mappingVolumeMode">Volume handling for this manga</label><select id="mappingVolumeMode"><option value="">Keep existing setting (new manga defaults to Off)</option><option value="off">Off · chapters only</option><option value="volume-chapters">Volumes + Chapters · separate chapter numbers by volume</option><option value="volume-only">Whole Volumes · each CBZ represents a volume</option></select><div class="field-help">Volume handling applies to the selected manga. Markers such as Vol. 2, v2, Tome 2, S01, 卷2, 2巻, 권2, เล่ม 2, and Том 2 are recognized when enabled.</div></div>
+                        <div class="field"><label for="mappingIgnoredTerms">Per-series ignored words / phrases</label><textarea id="mappingIgnoredTerms" rows="3" placeholder="eng-li&#10;translated by Example Team"></textarea><div id="mappingIgnoredTermsStatus" class="field-help" aria-live="polite">Choose a destination manga to load its saved per-series rules.</div><div class="field-help">Enter one word or phrase per line. These rules apply to this manga across its mapped download folders and work alongside global rules during processing and QC. Matching is case-insensitive and uses complete words and phrases.</div></div>
                         <button onclick="saveMatch()" style="width:100%; padding:12px">Save Mapping</button>
                     </div>
                 </div>
@@ -1363,7 +1378,7 @@
                 <div class="toolbar"><button type="button" onclick="saveGlobalIgnoredTerms()">Save Global Ignore Rules</button><span id="globalIgnoredTermsStatus" class="muted" aria-live="polite"></span></div>
             </div>
             <div class="card">
-                <div class="section-title"><div><h2>Existing Mappings</h2><p class="muted">Mappings are remembered between scans. Each entry shows the actual download path, library path, source-file count, and whether both locations can currently be found.</p></div><span id="mappingCount" class="pill">0 mappings</span></div>
+                <div class="section-title"><div><h2>Existing Mappings</h2><p class="muted">Review saved source-to-library mappings, their paths, and source file counts.</p></div><span id="mappingCount" class="pill">0 mappings</span></div>
                 <div class="mapping-toolbar">
                     <input type="search" id="mappingSearch" placeholder="Search source, target, or path…" autocomplete="off" aria-label="Search existing mappings">
                     <select id="mappingFilter" aria-label="Filter existing mappings">
@@ -1561,11 +1576,17 @@
 
         <section id="library" class="view">
             <div class="card">
-                <div class="section-title"><div><h2>Library Manager</h2><p class="muted">Inspect a manga’s chapter inventory, identify gaps and duplicate chapter numbers, rename or merge folders, and move unwanted chapters to Recovery. Mark a manga complete to track chapters that later go missing.</p></div><div class="toolbar"><button class="secondary" onclick="refreshLibraryCatalogView()">Refresh</button><button onclick="startLibraryInventoryScan()">Scan Inventory</button></div></div>
+                <div class="section-title"><div><h2>Library Manager</h2><p class="muted">Review manga inventory, chapter gaps, duplicates, folder operations, completed-series tracking, and optional Kavita matching.</p></div><div class="toolbar"><button class="secondary" onclick="refreshLibraryCatalogView()">Refresh</button><button onclick="startLibraryInventoryScan()">Scan Inventory</button></div></div>
+                <details class="library-kavita-matching" id="libraryKavitaMatching"><summary>Library Matching · Kavita</summary>
+                    <div class="library-kavita-match-body">
+                        <div class="toolbar"><button class="secondary small-button" type="button" id="libraryKavitaScanButton" onclick="startLibraryKavitaScan()">Check Library Matches</button><button class="secondary small-button" type="button" onclick="loadLibraryKavitaMatches()">Refresh Matches</button></div>
+                        <div id="libraryKavitaMatchingStatus" class="field-help" aria-live="polite">Checking Kavita matching settings…</div>
+                    </div>
+                </details>
                 <div id="libraryScanStatus" class="notice" style="display:none" aria-live="polite"></div>
                 <div class="library-layout">
                     <div>
-                        <div class="queue-toolbar"><input id="librarySearch" type="search" placeholder="Find a manga… # = one digit" autocomplete="off"><select id="libraryStatusFilter" aria-label="Filter manga status"><option value="all">All manga</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option><option value="gaps">Has gaps</option><option value="duplicates">Has duplicates</option><option value="specials">Has Specials</option><option value="volumes">Has Volumes</option></select></div>
+                        <div class="queue-toolbar"><input id="librarySearch" type="search" placeholder="Find a manga… # = one digit" autocomplete="off"><select id="libraryStatusFilter" aria-label="Filter manga status"><option value="all">All manga</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option><option value="gaps">Has gaps</option><option value="duplicates">Has duplicates</option><option value="specials">Has Specials</option><option value="volumes">Has Volumes</option><option value="kavita-unmatched">Kavita · Not Matched</option><option value="kavita-shared">Kavita · Shared ID</option><option value="kavita-matched">Kavita · Matched</option></select></div>
                         <div id="librarySeriesList" class="library-list"><div class="empty">Loading library inventory…</div></div>
                     </div>
                     <div id="libraryDetail" class="card" style="margin:0;display:none">
@@ -1577,6 +1598,13 @@
                             <div class="library-metric"><strong id="libraryMissingCount">—</strong><span>Missing integer chapters</span></div>
                             <div class="library-metric"><strong id="libraryDuplicateCount">—</strong><span>Duplicate chapter IDs</span></div>
                             <div class="library-metric"><strong id="librarySpecialCount">—</strong><span>Specials</span></div>
+                        </div>
+                        <div class="library-kavita-series-match" id="libraryKavitaSeriesPanel">
+                            <div class="library-kavita-series-head"><strong>Kavita series</strong><span id="libraryKavitaSeriesStatus" class="muted">Checking match…</span></div>
+                            <div id="libraryKavitaShared" class="field-help" hidden></div>
+                            <div class="toolbar" style="margin-top:8px"><input id="libraryKavitaSearchQuery" type="search" autocomplete="off" placeholder="Search Kavita titles…" aria-label="Search Kavita series"><button type="button" class="secondary small-button" onclick="searchLibraryKavitaSeries()" id="libraryKavitaFindButton">Search</button><button type="button" class="secondary small-button" onclick="unlinkLibraryKavitaSeries()" id="libraryKavitaUnlinkButton" hidden>Unlink</button></div>
+                            <div id="libraryKavitaChoose" class="library-kavita-choice" hidden><select id="libraryKavitaCandidates" aria-label="Kavita series results"><option value="">Choose a Kavita series</option></select><button class="primary small-button" onclick="linkLibraryKavitaSeries()">Link Selected Series</button></div>
+                            <div id="libraryKavitaLookupMessage" class="field-help" role="status" aria-live="polite"></div>
                         </div>
                         <div id="libraryMissingRanges" class="library-missing" style="display:none;margin-bottom:12px"></div>
                         <div id="libraryCompletedMissing" class="notice warn" style="display:none;margin-bottom:12px"></div>
@@ -1606,8 +1634,8 @@
 
         <section id="covers" class="view">
             <div class="card">
-                <div class="section-title"><div><h2>Chapter Covers</h2><p class="muted">Choose or import a local cover image and add it to chapter CBZ files. The standard workflow works without Kavita.</p></div><button class="secondary small-button" onclick="loadCoverSeries()">Refresh</button></div>
-                <div class="notice"><strong>Standard cover workflow — no Kavita required:</strong> Select a manga, choose an image already in its folder or import one, enable <strong>Insert selected cover as the first image</strong>, then save and apply. PanelKeeper uses that local image for existing and future chapters. Chapter-specific text overlays are optional. Kavita is a separate optional integration for retrieving cover artwork automatically.</div>
+                <div class="section-title"><div><h2>Chapter Covers</h2><p class="muted">Add a local or imported image to chapter CBZ files, or use Kavita artwork and chapter-specific cover designs.</p></div><button class="secondary small-button" onclick="loadCoverSeries()">Refresh</button></div>
+                <div class="notice">Select a manga and a cover image, enable <strong>Insert selected cover as the first image</strong>, then save and apply. You can also add chapter-specific text designs or use artwork from Kavita.</div>
                 <div class="settings-grid">
                     <div class="field"><label for="coverSeriesSearch">Find manga</label><input id="coverSeriesSearch" type="search" placeholder="Search manga by name…" autocomplete="off" spellcheck="false"><div id="coverSeriesSearchSummary" class="field-help" aria-live="polite">Loading manga list…</div></div>
                     <div class="field"><label for="coverSeriesSelect">Manga series</label><select id="coverSeriesSelect"><option value="">Loading library…</option></select><div class="field-help">Chapter and pending review counts appear beside each manga.</div></div>
@@ -1628,7 +1656,7 @@
                     <div class="cover-source-option-card">
                         <div class="toggle-row">
                             <input id="kavitaAutoCoverEnabled" type="checkbox" disabled>
-                            <div><label for="kavitaAutoCoverEnabled">Enable Kavita Auto Cover</label><div class="field-help">Optional Kavita integration: generate chapter-specific first pages using the matched manga's Kavita main cover and saved text design. This is independent of the local cover option beside it.</div></div>
+                            <div><label for="kavitaAutoCoverEnabled">Enable Kavita Auto Cover</label><div class="field-help">Generate chapter-specific first pages from the matched Kavita series cover and the saved text design.</div></div>
                         </div>
                         <div class="cover-source-action-row"><button id="kavitaAutoCoverRefreshButton" class="secondary small-button" type="button" onclick="refreshKavitaAutoCover()" disabled>Refresh &amp; Reapply Auto Cover</button></div>
                         <div id="kavitaAutoCoverStatus" class="field-help" aria-live="polite"></div>
@@ -1642,8 +1670,8 @@
                 </div>
             </div>
             <div class="card" id="kavitaCoverDownloadCard" style="margin-top:16px">
-                <div class="section-title"><div><h2>Download Kavita Main Cover</h2><p class="muted">Save the matched manga's current main cover as a WebP image in its library folder. This is separate from Kavita Auto Cover and does not modify chapter CBZ files.</p></div></div>
-                <p class="field-help">After downloading, the image appears in the local cover selector above. You can choose it manually and apply it as a normal chapter cover, or simply keep it as a manga-folder image. Downloading it does <strong>not</strong> enable Auto Cover.</p>
+                <div class="section-title"><div><h2>Download Kavita Main Cover</h2><p class="muted">Download the matched series cover from Kavita into the manga folder as a WebP image.</p></div></div>
+                <p class="field-help">The downloaded image can be selected above for use as a chapter cover.</p>
                 <div class="settings-grid">
                     <div class="field" id="kavitaSeriesMatchField"><label>Kavita manga match</label><div id="kavitaMatchStatus" class="field-help" aria-live="polite">Select a manga to match its Kavita series automatically.</div><div class="toolbar" style="margin-top:5px"><button id="kavitaManualMatchToggle" class="secondary small-button" type="button" onclick="toggleKavitaManualMatch()" disabled>Search / change Kavita match</button></div><div id="kavitaManualMatchPanel" hidden style="margin-top:9px"><div class="cover-import-row"><input id="kavitaSeriesSearch" type="search" autocomplete="off" placeholder="Search Kavita by manga title" disabled><button id="kavitaSearchButton" class="secondary" type="button" onclick="searchKavitaCoverSeries()" disabled>Search Kavita</button></div><select id="kavitaSeriesSelect" style="margin-top:8px" disabled><option value="">Search and choose the matching Kavita series</option></select><div class="field-help">Choose the matching manga from your Kavita library. The match is used for this download and can also be used if you enable Auto Cover separately.</div></div></div>
                     <div class="cover-preview-card" style="max-width:210px"><div class="toolbar" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h3 style="margin:0">Kavita main cover</h3><button id="kavitaCoverPreviewRefreshButton" class="secondary small-button" type="button" onclick="refreshKavitaMainCoverPreview()" disabled>Refresh Preview</button></div><img id="kavitaMainCoverPreview" alt="Kavita manga main cover preview" style="display:none;max-width:100%"><div id="kavitaMainCoverEmpty" class="empty">No Kavita cover preview yet.</div><div id="kavitaMainCoverMeta" class="cover-candidate-meta"></div></div>
@@ -1843,20 +1871,21 @@
             </div>
 
             <div class="card">
-                <div class="section-title"><div><h2>Kavita Integration</h2><p class="muted">Connect Kavita to enable optional cover retrieval and metadata lookup. Manual cover selection and local chapter-cover generation work without Kavita.</p></div></div>
+                <div class="section-title"><div><h2>Kavita Integration</h2><p class="muted">Connect Kavita for manga matching, library scans, series metadata, and cover artwork.</p></div></div>
                 <div class="settings-grid">
                     <div class="field"><label for="kavitaBaseUrl">Kavita server URL</label><input id="kavitaBaseUrl" type="url" spellcheck="false" placeholder="http://localhost:5000"><div class="field-help">Enter the Kavita server root URL, including its port and any reverse-proxy base path. Do not append /api.</div></div>
                     <div class="field"><label for="kavitaApiKey">Kavita Auth Key</label><input id="kavitaApiKey" type="password" autocomplete="new-password" placeholder="Paste an Auth Key; blank keeps the saved key"><div class="field-help">Create an Auth Key in Kavita under User Settings → Manage Auth Keys. It is stored in PanelKeeper's server-side settings database and is never returned to the browser. </div></div>
                 </div>
                 <div class="toolbar"><button id="kavitaSaveConnectionButton" type="button" onclick="saveKavitaConnection()">Test &amp; Save Kavita Connection</button><span id="kavitaConnectionStatus" class="muted" aria-live="polite">Kavita connection has not been checked.</span></div>
-                <div class="toggle-row" style="margin-top:14px"><input id="kavitaRescanOnChanges" type="checkbox" onchange="saveKavitaRescanPreference()"><div><label for="kavitaRescanOnChanges">Request Kavita scans after library changes</label><div class="field-help">Request scans after successful changes. Chapter imports can be grouped by Kavita library.</div></div></div>
+                <div class="toggle-row" style="margin-top:14px"><input id="kavitaLibraryMatchingEnabled" type="checkbox" onchange="saveKavitaRescanPreference('kavitaLibraryMatchingEnabled')"><div><label for="kavitaLibraryMatchingEnabled">Enable Kavita library matching</label><div class="field-help">Match manga folders to Kavita series for accurate identification, cover and metadata lookup, and scans.</div></div></div>
+                <div class="toggle-row" style="margin-top:14px"><input id="kavitaRescanOnChanges" type="checkbox" onchange="saveKavitaRescanPreference()"><div><label for="kavitaRescanOnChanges">Request Kavita scans after library changes</label><div class="field-help">Update Kavita after chapter imports, edits, and cover changes.</div></div></div>
                 <div class="settings-grid" style="margin-top:10px" id="kavitaRescanCategories">
                     <div class="field"><div class="toggle-row"><input id="kavitaRescanEdits" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanEdits')"><div><label for="kavitaRescanEdits">Chapter edits</label><div class="field-help">Page changes, renames, metadata edits, conversions, and replacements.</div></div></div></div>
                     <div class="field"><div class="toggle-row"><input id="kavitaRescanCovers" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanCovers')"><div><label for="kavitaRescanCovers">Cover changes</label><div class="field-help">Generated, applied, removed, or replaced covers.</div></div></div></div>
                     <div class="field"><div class="toggle-row"><input id="kavitaRescanImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanImports')"><div><label for="kavitaRescanImports">Chapter imports</label><div class="field-help">Scan new chapter imports in Kavita. Useful when Kavita's folder watching is disabled.</div></div></div></div>
                 </div>
-                <div class="toggle-row" style="margin-top:10px"><input id="kavitaRescanUseLibraryForImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanUseLibraryForImports')"><div><label for="kavitaRescanUseLibraryForImports">Use one Kavita library scan for larger chapter-import batches</label><div class="field-help">Off by default. Groups known imported manga by Kavita library. When the threshold is met and new series are not yet indexed, requests one incremental scan of all Kavita libraries. Existing-series edits and covers still use forced series scans.</div></div></div>
-                <div class="field" style="margin-top:10px"><label for="kavitaRescanLibraryThreshold">Imported series before using a library scan</label><div class="kavita-threshold-scan-row"><input id="kavitaRescanLibraryThreshold" type="number" min="3" max="250" step="1" onchange="saveKavitaRescanPreference('kavitaRescanLibraryThreshold')"><button type="button" class="secondary small-button" id="kavitaManualFullScanButton" onclick="requestManualKavitaFullScan()" disabled>Full Kavita Rescan</button></div><div class="field-help">Default: 4 distinct imported series. Known series are grouped per Kavita library; not-yet-indexed imports can trigger an incremental scan across all libraries. Requires the batch option.</div><div id="kavitaManualFullScanStatus" class="field-help" aria-live="polite"></div></div>
+                <div class="toggle-row" style="margin-top:10px"><input id="kavitaRescanUseLibraryForImports" type="checkbox" onchange="saveKavitaRescanPreference('kavitaRescanUseLibraryForImports')"><div><label for="kavitaRescanUseLibraryForImports">Use one Kavita library scan for larger chapter-import batches</label><div class="field-help">Group larger chapter-import batches into fewer Kavita scans. New manga that Kavita has not indexed yet can be discovered through an incremental library scan.</div></div></div>
+                <div class="field" style="margin-top:10px"><label for="kavitaRescanLibraryThreshold">Imported series before using a library scan</label><div class="kavita-threshold-scan-row"><input id="kavitaRescanLibraryThreshold" type="number" min="3" max="250" step="1" onchange="saveKavitaRescanPreference('kavitaRescanLibraryThreshold')"><button type="button" class="secondary small-button" id="kavitaManualFullScanButton" onclick="requestManualKavitaFullScan()" disabled>Full Kavita Rescan</button></div><div class="field-help">Minimum distinct imported series before using a grouped library scan. Default: 4.</div><div id="kavitaManualFullScanStatus" class="field-help" aria-live="polite"></div></div>
                 <div id="kavitaRescanStatus" class="field-help" aria-live="polite"></div>
             </div>
 
@@ -1874,16 +1903,16 @@
                 </div>
                 <div class="field" style="margin-top:12px">
                     <label>QC file cache</label>
-                    <div class="field-help">Reset cached inspections so the next Full QC scan checks every CBZ again. Existing findings, Not an Issue decisions and History are preserved.</div>
+                    <div class="field-help">Clear cached file inspections so the next Full QC scan checks every CBZ again.</div>
                     <div class="toolbar" style="margin-top:9px"><button type="button" class="secondary" id="resetQcCacheButton" onclick="resetQcCache()">Reset QC File Cache</button><span id="resetQcCacheStatus" class="muted" aria-live="polite"></span></div>
                 </div>
                 <div class="toolbar"><button onclick="saveProcessingSettings()">Save Processing Settings</button><span id="processingStatus" class="muted" aria-live="polite"></span></div>
             </div>
             <div class="card">
                 <h2 style="margin-bottom:8px">History</h2>
-                <p class="field-help" style="margin-bottom:14px">History records processing and QC runs, file operations, review decisions, and configuration changes. These records have their own retention settings, independent of Recovery backups and the rolling system log.</p>
+                <p class="field-help" style="margin-bottom:14px">Review processing and QC activity, file changes, decisions, and configuration history. History has its own retention settings.</p>
                 <div class="settings-grid">
-                    <div class="field"><div class="toggle-row"><input id="historyAutoPrune" type="checkbox" onchange="syncHistoryRetentionControls()"><div><label for="historyAutoPrune">Automatically prune History</label><div class="field-help">Off by default. Recovery retention is separate.</div></div></div></div>
+                    <div class="field"><div class="toggle-row"><input id="historyAutoPrune" type="checkbox" onchange="syncHistoryRetentionControls()"><div><label for="historyAutoPrune">Automatically prune History</label><div class="field-help">Remove History entries older than the selected retention period.</div></div></div></div>
                     <div class="field"><label for="historyRetentionDays">History retention (days)</label><input id="historyRetentionDays" type="number" min="1" max="3650" step="1"><div class="field-help">Default: 365 days if pruning is enabled. History is retained indefinitely when off.</div></div>
                 </div>
                 <div class="toolbar"><button type="button" onclick="saveHistorySettings()">Save History Settings</button><span id="historySettingsStatus" class="muted" aria-live="polite"></span></div>
@@ -2064,6 +2093,11 @@
         let selectedSourcePath = null;
         let seriesPendingCounts = {};
         let librarySeriesRows = [];
+        let libraryKavitaMatchRows = new Map();
+        let libraryKavitaEnabled = true;
+        let libraryKavitaConfigured = false;
+        let libraryKavitaPollTimer = null;
+        let libraryKavitaLookupToken = 0;
         let selectedLibrarySeries = '';
         let libraryChapterPage = 0;
         const selectedLibraryStudioPaths = new Set();
@@ -2276,6 +2310,7 @@
 
         function goHome() { window.location.reload(); }
         document.querySelectorAll('.tab[data-target]').forEach(tab => tab.addEventListener('click', () => activateTab(tab.dataset.target)));
+        if(window.location.hash==='#settings')activateTab('settings');
 
         const OVERVIEW_COUNTS_KEY = 'panelkeeper-overview-counts-v1';
         const previousOverviewCounts = (() => {
@@ -7058,6 +7093,106 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             try { return new RegExp(escaped, 'i').test(String(value ?? '')); } catch (_) { return false; }
         }
 
+        function renderLibraryKavitaSeries(){
+            const series=selectedLibrarySeries;
+            const panel=$('libraryKavitaSeriesPanel');
+            const active=libraryKavitaEnabled&&libraryKavitaConfigured;
+            panel.hidden=!active;
+            if(!active||!series)return;
+            const row=libraryKavitaMatchRows.get(series.toLocaleLowerCase());
+            $('libraryKavitaSeriesStatus').textContent=row?.seriesId?
+                `${row.name || 'Kavita series'} · #${row.seriesId}${row.libraryName?' · '+row.libraryName:row.libraryId?' · Library #'+row.libraryId:''}`:
+                row?.status==='ambiguous'?'Multiple matches need review':
+                row?.status==='other-type'?'Manual match required':'Not matched yet';
+            const shared=row?.sharedWith||[];
+            $('libraryKavitaShared').hidden=!shared.length;
+            $('libraryKavitaShared').textContent=shared.length?'Also linked to Kavita #'+row.seriesId+': '+shared.join(', '):'';
+            $('libraryKavitaUnlinkButton').hidden=!row?.seriesId;
+            $('libraryKavitaSearchQuery').placeholder='Search Kavita for '+series;
+        }
+        function syncLibraryKavitaVisibility(){
+            $('libraryKavitaMatching').hidden=!libraryKavitaEnabled;
+            const statusSelect=$('libraryStatusFilter');
+            for(const option of statusSelect.options){
+                if(option.value.startsWith('kavita-')){option.hidden=!libraryKavitaEnabled;option.disabled=!libraryKavitaEnabled;}
+            }
+            if(!libraryKavitaEnabled&&statusSelect.value.startsWith('kavita-'))statusSelect.value='all';
+            renderLibraryKavitaSeries();
+            renderLibrarySeriesList();
+        }
+        async function loadLibraryKavitaMatches(){
+            try{
+                const data=await api('/api/library/kavita/matches');
+                libraryKavitaEnabled=Boolean(data.enabled);libraryKavitaConfigured=Boolean(data.configured);
+                libraryKavitaMatchRows=new Map((data.rows||[]).map(row=>[row.series.toLocaleLowerCase(),row]));
+                const matched=data.rows.filter(row=>row.seriesId>0).length;
+                const ambiguous=data.rows.filter(row=>row.status==='ambiguous').length;
+                const shared=data.rows.filter(row=>row.sharedWith?.length).length;
+                const stat=$('libraryKavitaMatchingStatus');
+                stat.textContent=!data.enabled?'Disabled in Settings → Kavita Integration.':
+                    !data.configured?'Configure Kavita in Settings → Kavita Integration.':
+                    `${matched} of ${data.rows.length} folders linked · ${ambiguous} ambiguous · ${shared} sharing a Kavita ID`+
+                    (data.job?.status==='running'?` · Checking ${data.job.checked}/${data.job.total}…`:
+                      data.job?.status==='completed'?` · Last check ${data.job.checked} folders, ${data.job.errors} errors.`:
+                      data.job?.status==='failed'?` · Matching failed: ${data.job.error||'Unknown error'}`:'');
+                $('libraryKavitaScanButton').disabled=!data.enabled||!data.configured||data.job?.status==='running';
+                syncLibraryKavitaVisibility();
+                if(data.job?.status==='running'){
+                    clearTimeout(libraryKavitaPollTimer);
+                    libraryKavitaPollTimer=setTimeout(loadLibraryKavitaMatches,2400);
+                }else {clearTimeout(libraryKavitaPollTimer);libraryKavitaPollTimer=null;}
+            }catch(error){
+                $('libraryKavitaMatchingStatus').textContent='Could not check Kavita matches: '+error.message;
+            }
+        }
+        async function startLibraryKavitaScan(){
+            try{
+                await postJSON('/api/library/kavita/scan',{});
+                $('libraryKavitaMatchingStatus').textContent='Checking Kavita series for library folders…';
+                await loadLibraryKavitaMatches();
+            }catch(error){await notifyDialog(error.message,'Library matching');}
+        }
+        async function searchLibraryKavitaSeries(){
+            if(!selectedLibrarySeries)return;
+            const series=selectedLibrarySeries,token=++libraryKavitaLookupToken;
+            $('libraryKavitaLookupMessage').textContent='Searching Kavita…';
+            $('libraryKavitaChoose').hidden=true;
+            try{
+                const query=$('libraryKavitaSearchQuery').value.trim()||series;
+                const result=await api('/api/library/kavita/lookup?series='+encodeURIComponent(series)+'&query='+encodeURIComponent(query));
+                if(token!==libraryKavitaLookupToken||selectedLibrarySeries!==series)return;
+                const select=$('libraryKavitaCandidates');select.replaceChildren(new Option('Choose a Kavita series…',''));
+                for(const row of result.candidates||[]){
+                    select.add(new Option(`${row.name} · #${row.id}${row.libraryName?' · '+row.libraryName:''}`,String(row.id)));
+                }
+                $('libraryKavitaChoose').hidden=!(result.candidates||[]).length;
+                if(result.suggestedId)select.value=String(result.suggestedId);
+                $('libraryKavitaLookupMessage').textContent=result.ambiguous?'Several possible matches found. Choose the correct Kavita ID.':
+                    (result.candidates?.length?`${result.candidates.length} candidate(s). Review the ID before linking.`:'No Kavita matches. Try another title.');
+            }catch(error){if(token===libraryKavitaLookupToken)$('libraryKavitaLookupMessage').textContent=error.message;}
+        }
+        async function linkLibraryKavitaSeries(){
+            if(!selectedLibrarySeries)return;
+            const series=selectedLibrarySeries,id=Number($('libraryKavitaCandidates').value);
+            if(!Number.isSafeInteger(id)||id<=0)return notifyDialog('Choose a Kavita series first.','Library matching');
+            const label=$('libraryKavitaCandidates').selectedOptions[0]?.textContent||'Kavita #'+id;
+            if(!await confirmDialog(`Link "${series}" to ${label}?`,{title:'Link Kavita Series',confirmText:'Link Series'}))return;
+            try{
+                const result=await postJSON('/api/library/kavita/matches',{series,seriesId:id});
+                await loadLibraryKavitaMatches();
+                if(selectedLibrarySeries===series){$('libraryKavitaChoose').hidden=true;$('libraryKavitaLookupMessage').textContent='Linked to Kavita #'+result.seriesId+'.';}
+            }catch(error){await notifyDialog(error.message,'Library matching');}
+        }
+        async function unlinkLibraryKavitaSeries(){
+            if(!selectedLibrarySeries)return;
+            const series=selectedLibrarySeries;
+            if(!await confirmDialog(`Clear the Kavita match for "${series}"? Its chapters and Kavita series will not be changed.`,{title:'Unlink Kavita Series',confirmText:'Unlink'}))return;
+            try{
+                await api('/api/library/kavita/matches',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({series})});
+                await loadLibraryKavitaMatches();
+                if(selectedLibrarySeries===series)$('libraryKavitaLookupMessage').textContent='Association cleared.';
+            }catch(error){await notifyDialog(error.message,'Library matching');}
+        }
         async function loadLibraryCatalog() {
             try {
                 const data = await api('/api/library/series');
@@ -7072,6 +7207,7 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                     return;
                 }
                 librarySeriesRows = data.series || [];
+                await loadLibraryKavitaMatches();
                 renderLibrarySeriesList();
                 if (data.job) {
                     libraryCatalogJobId = data.job.id;
@@ -7152,12 +7288,16 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 if (statusFilter === 'duplicates' && !item.duplicateCount) return false;
                 if (statusFilter === 'specials' && !item.specialCount) return false;
                 if (statusFilter === 'volumes' && !item.volumeCount) return false;
+                const kavita=libraryKavitaMatchRows.get(item.series.toLocaleLowerCase());
+                if(statusFilter==='kavita-unmatched' && kavita?.status==='matched')return false;
+                if(statusFilter==='kavita-matched' && kavita?.status!=='matched')return false;
+                if(statusFilter==='kavita-shared' && !(kavita?.sharedWith?.length))return false;
                 return true;
             }).sort((a, b) => naturalSort(a.series, b.series));
             $('librarySeriesList').innerHTML = rows.length ? rows.map((item, index) => `
                 <button class="library-series-row ${item.series === selectedLibrarySeries ? 'active' : ''}" type="button" data-library-series-index="${index}">
                     <span><strong>${escapeHTML(item.series)}</strong><span class="library-series-meta">${Number(item.chapterCount || 0).toLocaleString()} distinct chapters · ${Number(item.fileCount || 0).toLocaleString()} CBZ files${item.volumeCount ? ` · ${Number(item.volumeCount).toLocaleString()} volumes` : ''} · ${item.completed ? 'Complete' : 'Ongoing'}</span></span>
-                    <span class="toolbar" style="justify-content:flex-end"><span class="tag ${item.completed ? 'good' : ''}">${item.completed ? 'Complete' : 'Active'}</span>${item.volumeMode && item.volumeMode !== 'off' ? `<span class="tag">${item.volumeMode === 'volume-chapters' ? 'Volumes + Chapters' : 'Whole Volumes'}</span>` : ''}${item.missingCount ? `<span class="tag warn">${Number(item.missingCount).toLocaleString()} gaps</span>` : ''}${item.duplicateCount ? `<span class="tag bad">${Number(item.duplicateCount).toLocaleString()} duplicate IDs</span>` : ''}${item.specialCount ? `<span class="tag">${Number(item.specialCount).toLocaleString()} Specials</span>` : ''}</span>
+                    <span class="toolbar" style="justify-content:flex-end"><span class="tag ${item.completed ? 'good' : ''}">${item.completed ? 'Complete' : 'Active'}</span>${item.volumeMode && item.volumeMode !== 'off' ? `<span class="tag">${item.volumeMode === 'volume-chapters' ? 'Volumes + Chapters' : 'Whole Volumes'}</span>` : ''}${item.missingCount ? `<span class="tag warn">${Number(item.missingCount).toLocaleString()} gaps</span>` : ''}${item.duplicateCount ? `<span class="tag bad">${Number(item.duplicateCount).toLocaleString()} duplicate IDs</span>` : ''}${item.specialCount ? `<span class="tag">${Number(item.specialCount).toLocaleString()} Specials</span>` : ''}${libraryKavitaEnabled && libraryKavitaMatchRows.get(item.series.toLocaleLowerCase())?.seriesId?`<span class="tag good">Kavita #${libraryKavitaMatchRows.get(item.series.toLocaleLowerCase()).seriesId}</span>`:''}${libraryKavitaEnabled && libraryKavitaMatchRows.get(item.series.toLocaleLowerCase())?.sharedWith?.length?`<span class="tag warn">Shared Kavita ID</span>`:''}</span>
                 </button>`).join('') : '<div class="empty">No manga folders match this filter.</div>';
             $('librarySeriesList').querySelectorAll('[data-library-series-index]').forEach(button => {
                 button.addEventListener('click', () => {
@@ -7171,6 +7311,10 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
         async function selectLibrarySeries(series) {
             if(selectedLibrarySeries!==String(series || '')) {selectedLibraryStudioPaths.clear();libraryChapterDrafts.clear();updateLibraryStudioSelectionCount();}
             selectedLibrarySeries = String(series || '');
+            libraryKavitaLookupToken++;
+            $('libraryKavitaSearchQuery').value='';
+            $('libraryKavitaChoose').hidden=true;
+            $('libraryKavitaLookupMessage').textContent='';
             libraryChapterPage = 0;
             $('libraryDetail').style.display = selectedLibrarySeries ? '' : 'none';
             $('libraryDetailEmpty').style.display = selectedLibrarySeries ? 'none' : '';
@@ -7187,6 +7331,7 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 const detail = await api(`/api/library/series/${encodeURIComponent(selectedLibrarySeries)}?${query}`);
                 libraryChapterPage = detail.page || 0;
                 $('librarySeriesTitle').textContent = detail.series;
+                renderLibraryKavitaSeries();
                 $('librarySeriesMeta').textContent = `Last inventoried ${prettyTimestamp(detail.lastScannedAt)} · ${detail.unparsedCount.toLocaleString()} filename(s) could not be identified`;
                 $('libraryChapterCount').textContent = Number(detail.chapterCount || 0).toLocaleString();
                 $('libraryFileCount').textContent = Number(detail.fileCount || 0).toLocaleString();
@@ -8820,6 +8965,7 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
                 $('minimumFileAgeSeconds').value = settings.minimumFileAgeSeconds ?? 120;
                 $('historyAutoPrune').checked = String(settings.historyAutoPrune ?? 'false') === 'true';
                 $('historyRetentionDays').value = settings.historyRetentionDays ?? 365;
+                $('kavitaLibraryMatchingEnabled').checked = String(settings.kavitaLibraryMatchingEnabled ?? 'true') !== 'false';
                 $('kavitaRescanOnChanges').checked = String(settings.kavitaRescanOnChanges ?? 'false') === 'true';
                 $('kavitaRescanImports').checked = String(settings.kavitaRescanImports ?? 'true') === 'true';
                 $('kavitaRescanEdits').checked = String(settings.kavitaRescanEdits ?? 'true') === 'true';
@@ -8933,9 +9079,15 @@ ${retry} folder(s) could not be processed yet.` : ''}`, 'QC repairs');
             try {
                 await postJSON('/api/settings', { key, value: key === 'kavitaRescanLibraryThreshold' ? $(key).value : $(key).checked });
                 status.textContent = 'Preference saved.';
+                if(key==='kavitaLibraryMatchingEnabled'){
+                    libraryKavitaEnabled=$('kavitaLibraryMatchingEnabled').checked;
+                    syncLibraryKavitaVisibility();
+                    await loadLibraryKavitaMatches();
+                }
             } catch (error) {
                 status.textContent = `Could not save: ${error.message}`;
                 await loadSettings();
+                if(key==='kavitaLibraryMatchingEnabled')await loadLibraryKavitaMatches();
             }
         }
         async function saveProcessingSettings() {

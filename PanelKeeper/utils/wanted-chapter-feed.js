@@ -332,7 +332,7 @@ function makeWantedFeed({db, manager, qcDb=null, now=()=>Date.now()}) {
             .sort((a,b)=>natural(a.file,b.file))]));
     }
 
-    async function getPage({page=0,limit=50,search='',filter='all',sort='name_asc',fresh=false}={}) {
+    async function getPage({page=0,limit=50,search='',filter='all',sort='name_asc',fresh=false,healthOnly=false}={}) {
         const {destRoot}=getRoots();
         const safeLimit=[25,50,100,250].includes(Number(limit)) ? Number(limit) : 50;
         const safePage=Math.max(0,Math.min(100000,Number.parseInt(page,10)||0));
@@ -623,6 +623,11 @@ function makeWantedFeed({db, manager, qcDb=null, now=()=>Date.now()}) {
             else if(safeSort==='pending_desc')delta=compareNumber(a,b,'pendingCount',-1);
             return delta || natural(a.series,b.series);
         });
+        if (healthOnly) return {available:libraryAvailable,generatedAt:new Date(now()).toISOString(),
+            series:result.filter(row=>!row.mappedAwaitingImport && row.scanned).map(row=>({
+                series:row.series,scanned:true,missingCount:row.missingCount,
+                brokenCount:Math.max(0,row.brokenCount-row.brokenDownloadCount)
+            }))};
         summary.series=result.length;
         const pages=Math.max(1,Math.ceil(result.length/safeLimit));
         const actualPage=Math.min(safePage,pages-1);
@@ -644,6 +649,6 @@ function makeWantedFeed({db, manager, qcDb=null, now=()=>Date.now()}) {
                 checkedAt:rawDownloads.checkedAt},
             generatedAt:new Date(now()).toISOString()};
     }
-    return {getPage,save,addManual,removeManual,readDownloads,setGapReview};
+    return {getPage,getHealthSeries:()=>getPage({healthOnly:true}),save,addManual,removeManual,readDownloads,setGapReview};
 }
 module.exports={makeWantedFeed,watchKey,parsedMatchesItem};

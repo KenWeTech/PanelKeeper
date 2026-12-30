@@ -13,7 +13,8 @@ const { parseChapter, extractChapterInfo, extractDownloaderCopyNumber, rankDownl
 const { isLibrarySeriesFolderName } = require('./utils/text-utils');
 const chapterCoverGenerator = require('./chapter-cover-generator');
 const libraryMergeUtils = require('./utils/library-merge-utils');
-const { findExactKavitaSeriesMatch } = require('./utils/kavita-match-utils');
+const { findExactKavitaSeriesMatch, findRelaxedKavitaSeriesMatches, kavitaSeriesSearchTerms, bracketedEditionQualifier, kavitaSeriesPathMatches, kavitaSeriesPathConflicts, normalizedAbsoluteLibraryPath } = require('./utils/kavita-match-utils');
+const {normalizeKavitaLibraryType,kavitaLibraryTypeLabel,isVisualKavitaLibraryType} = require('./utils/kavita-library-type-utils');
 const coverImportUtils = require('./utils/cover-import-utils');
 const webhookErrorUtils = require('./utils/webhook-error-utils');
 const notificationUtils = require('./utils/notification-utils');
@@ -148,10 +149,14 @@ function queueKavitaSeriesRescan(series, action = '') {
     scheduleKavitaRescanFlush();
 }
 async function resolveKavitaRescanTarget(item, enabledActions) {
+    const linked=libraryKavitaMatchingEnabled()?getSavedLibraryKavitaMatch(item.name):null;
     const known = getSeriesKavitaCoverSource(item.name);
-    let matched = Number(known?.kavitaSeriesId) || 0;
+
+    let matched = Number(linked?.kavita_series_id) || Number(known?.kavitaSeriesId) || 0;
     if (!matched) {
-        const match = await findKavitaSeriesMatch(item.name);
+        const match = libraryKavitaMatchingEnabled()
+            ? await findVisualLibraryKavitaSeriesMatch(item.name)
+            : await findKavitaSeriesMatch(item.name);
         if (!match.match || match.ambiguous) {
 
             return { name:item.name, actions:enabledActions, unmatched:true,
@@ -937,21 +942,305 @@ function getKavitaConnectionConfig() {
     };
 }
 
+function kavitaLibraryFingerprint(config=getKavitaConnectionConfig()) {
+    if(!config.baseUrl || !config.apiKey)return '';
+    return crypto.createHash('sha256').update(config.baseUrl.replace(/\/+$/g,'')+'\0'+config.apiKey).digest('hex');
+}
+function libraryKavitaMatchingEnabled(){ return getSetting('kavitaLibraryMatchingEnabled','true') !== 'false'; }
+function getSavedLibraryKavitaMatch(series) {
+    const fingerprint=kavitaLibraryFingerprint();
+    if(!fingerprint)return null;
+    return db.prepare('SELECT * FROM library_kavita_matches WHERE target_series=? AND server_fingerprint=?')
+        .get(String(series||'').trim(),fingerprint)||null;
+}
+async function fetchKavitaLibraryTypes() {
+    let failure;
+
+    for (const endpoint of ['/api/Library/user-libraries', '/api/Library/libraries']) {
+        try {
+            const response=await kavitaApiRequest(endpoint);
+            const rows=Array.isArray(response)?response:Array.isArray(response?.libraries)?response.libraries:null;
+            if(!rows)throw new Error('Kavita did not return a library list.');
+            const types=new Map();
+            for(const library of rows){
+                const id=Number(library?.id),type=normalizeKavitaLibraryType(library?.type);
+                if(Number.isSafeInteger(id)&&id>0&&type!==null)types.set(id,{type,name:String(library.name||'')});
+            }
+            return types;
+        }catch(error){failure=error;}
+    }
+    throw new Error('Could not read Kavita library types: '+(failure?.message||'Unknown error'));
+}
+async function resolveKavitaLibraryType(libraryId,knownTypes) {
+    const id=Number(libraryId);
+    if(!Number.isSafeInteger(id)||id<=0)return null;
+    if(knownTypes?.has(id))return knownTypes.get(id).type;
+
+    try {
+        const result=await kavitaApiRequest(`/api/Library/type?libraryId=${encodeURIComponent(id)}`);
+        return normalizeKavitaLibraryType(result?.type??result);
+    }catch(_){return null;}
+}
+function saveLibraryKavitaMatch(series, remote, source, status, expectedFingerprint=kavitaLibraryFingerprint()) {
+    const fingerprint=kavitaLibraryFingerprint();
+    if(!fingerprint)throw new Error('Configure Kavita in Settings before matching manga folders.');
+    if(fingerprint!==expectedFingerprint)throw new Error('Kavita connection changed during lookup; match not saved.');
+    const name=String(series||'').trim(),date=new Date().toISOString();
+    db.prepare(`INSERT INTO library_kavita_matches
+        (target_series,server_fingerprint,kavita_series_id,kavita_series_name,kavita_library_id,kavita_library_name,kavita_library_type,match_source,status,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(target_series) DO UPDATE SET server_fingerprint=excluded.server_fingerprint,
+        kavita_series_id=excluded.kavita_series_id,kavita_series_name=excluded.kavita_series_name,
+        kavita_library_id=excluded.kavita_library_id,kavita_library_name=excluded.kavita_library_name,
+        kavita_library_type=excluded.kavita_library_type,match_source=excluded.match_source,status=excluded.status,updated_at=excluded.updated_at`)
+        .run(name,fingerprint,Number(remote?.id||0),String(remote?.name||''),Number(remote?.libraryId||0),
+            String(remote?.libraryName||''),normalizeKavitaLibraryType(remote?.libraryType)??-1,source,status,date);
+}
+async function assertLocalLibrarySeries(series) {
+    const validation=validateSeriesName(series);
+    if(!validation.valid || !isLibrarySeriesFolderName(validation.value))throw new Error('Choose an existing manga folder.');
+    const root=await listLibrarySeries();
+    const found=root.series.find(item=>item.series.toLocaleLowerCase()===validation.value.toLocaleLowerCase());
+    if(!found)throw new Error('The selected manga folder is no longer in the library.');
+    return found.series;
+}
+async function fetchLibraryKavitaSeries(id, knownLibraryTypes=null) {
+    const value=Number(id);
+    if(!Number.isSafeInteger(value)||value<=0)throw new Error('Choose a valid Kavita series ID.');
+    const actual=await kavitaApiRequest(`/api/Series/${encodeURIComponent(value)}`);
+    if(Number(actual?.id)!==value || !Number.isSafeInteger(Number(actual?.libraryId)) || Number(actual.libraryId)<=0)
+        throw new Error('Kavita did not return a valid series and library for that ID.');
+    const libraryId=Number(actual.libraryId);
+    const libraryType=await resolveKavitaLibraryType(libraryId,knownLibraryTypes);
+    return {id:value,name:String(actual.name||actual.originalName||'Kavita series '+value),
+        originalName:String(actual.originalName||''),localizedName:String(actual.localizedName||''),
+        libraryId,libraryName:String(actual.libraryName||knownLibraryTypes?.get(libraryId)?.name||''),libraryType,
+        folderPath:String(actual.folderPath||''),lowestFolderPath:String(actual.lowestFolderPath||'')};
+}
+function localKavitaFolderPath(localName) {
+    if(typeof getRoots!=='function')return '';
+    const root=String(getRoots()?.destRoot||'').trim();
+    if(!root)return '';
+    const folder=path.resolve(root,String(localName||''));
+    return isWithin(root,folder)&&!samePath(root,folder)?folder:'';
+}
+
+async function fetchKavitaSeriesPathCatalog() {
+    const series=new Map();let completed=false;
+    for(let page=1;page<=80;page++){
+        const list=await kavitaApiRequest(`/api/Series/all-v2?PageNumber=${page}&PageSize=100`,{
+            method:'POST',json:{id:0,name:null,statements:[],combination:1,sortOptions:{sortField:0,isAscending:true},entityType:0,limitTo:0}
+        });
+        const rows=Array.isArray(list)?list:Array.isArray(list?.data)?list.data:Array.isArray(list?.items)?list.items:null;
+        if(!rows)throw new Error('Kavita did not return a usable series catalog.');
+        let added=0;
+        for(const row of rows){
+            const id=Number(row?.id??row?.seriesId);
+            if(!Number.isSafeInteger(id)||id<=0)continue;
+            if(!series.has(id)){series.set(id,row);added++;}
+        }
+        if(!rows.length){completed=true;break;}
+
+        if(!added)break;
+    }
+    return completed?[...series.values()]:[];
+}
+async function findPathCandidates(localName, candidates=[], catalogCache=null) {
+    const folder=localKavitaFolderPath(localName);
+    if(!normalizedAbsoluteLibraryPath(folder))return candidates;
+    const combined=new Map(candidates.map(row=>[Number(row.id??row.seriesId),row]));
+
+    try{
+        if(catalogCache){
+            if(!catalogCache.promise)catalogCache.promise=fetchKavitaSeriesPathCatalog().catch(()=>[]);
+        }
+        const rows=await (catalogCache?catalogCache.promise:fetchKavitaSeriesPathCatalog());
+        for(const row of rows){
+            if(kavitaSeriesPathMatches(folder,row))combined.set(Number(row.id??row.seriesId),row);
+        }
+    }catch(_){ }
+    return [...combined.values()];
+}
+
+async function findVerifiedVisualLibraryMatch(localName, candidates, libraryTypes, prefetched=null) {
+    const folder=localKavitaFolderPath(localName);
+    const strict=findExactKavitaSeriesMatch(localName,candidates).matches;
+    const relaxed=strict.length?[]:findRelaxedKavitaSeriesMatches(localName,candidates);
+    const ids=new Set([...strict,...relaxed].map(row=>Number(row.id??row.seriesId)));
+    for(const row of candidates){
+        if(kavitaSeriesPathMatches(folder,row))ids.add(Number(row.id??row.seriesId));
+    }
+    const compatible=[],incompatible=[],unverified=[],conflictingPaths=[],matches=[];
+    for(const id of ids){
+        const candidate=candidates.find(row=>Number(row.id??row.seriesId)===id);
+        if(!candidate)continue;
+        try {
+            const actual=prefetched?.get(id)||await fetchLibraryKavitaSeries(id,libraryTypes);
+            const strictMatch=Boolean(findExactKavitaSeriesMatch(localName,[actual]).match);
+            const relaxedMatch=Boolean(findRelaxedKavitaSeriesMatches(localName,[actual]).length);
+            const pathMatch=kavitaSeriesPathMatches(folder,actual);
+            if(kavitaSeriesPathConflicts(typeof getRoots==='function'?getRoots()?.destRoot:'',folder,actual)){
+                conflictingPaths.push(actual);continue;
+            }
+            if(!strictMatch&&!relaxedMatch&&!pathMatch){unverified.push(candidate);continue;}
+            if(actual.libraryType===null){unverified.push(actual);continue;}
+            if(!isVisualKavitaLibraryType(actual.libraryType)){incompatible.push(actual);continue;}
+            const evidence={...actual,pathMatch,strictMatch,relaxedMatch};
+            compatible.push(evidence);matches.push(evidence);
+        }catch(_){unverified.push(candidate);}
+    }
+    const byPath=matches.filter(row=>row.pathMatch);
+    const byExact=matches.filter(row=>row.strictMatch);
+    const byRelaxed=matches.filter(row=>row.relaxedMatch);
+
+    let chosen=null;
+    if(byPath.length===1)chosen=byPath[0];
+    else if(!byPath.length&&byExact.length===1)chosen=byExact[0];
+    else if(!byPath.length&&!byExact.length&&byRelaxed.length===1
+        &&!bracketedEditionQualifier(localName))chosen=byRelaxed[0];
+
+    const ambiguous=(candidates.length>=100)||byPath.length>1||
+        (!byPath.length&&(byExact.length>1||(!byExact.length&&byRelaxed.length>1)))||
+        unverified.length>0||(!byPath.length&&conflictingPaths.length>0)||
+        (!byPath.length&&!byExact.length&&byRelaxed.length===1&&bracketedEditionQualifier(localName));
+    return {match:!ambiguous?chosen:null,ambiguous,compatible,incompatible,unverified,conflictingPaths,
+        status:ambiguous?'ambiguous':incompatible.length&&!compatible.length?'other-type':'unmatched'};
+}
+async function listLibraryKavitaMatches() {
+    const listing=await listLibrarySeries();
+    const configured=Boolean(kavitaLibraryFingerprint());
+    const enabled=libraryKavitaMatchingEnabled();
+    const fingerprint=kavitaLibraryFingerprint();
+    const stored=enabled&&configured?db.prepare('SELECT * FROM library_kavita_matches WHERE server_fingerprint=?').all(fingerprint):[];
+    const lookup=new Map(stored.map(row=>[row.target_series.toLocaleLowerCase(),row]));
+    const groups=new Map();
+    for(const row of stored){
+        if(row.kavita_series_id<=0 || !listing.series.some(item=>item.series.toLocaleLowerCase()===row.target_series.toLocaleLowerCase()))continue;
+        const group=groups.get(row.kavita_series_id)||[];group.push(row.target_series);
+        groups.set(row.kavita_series_id,group);
+    }
+    const rows=listing.series.map(item=>{
+        const match=lookup.get(item.series.toLocaleLowerCase());
+        return {series:item.series,seriesId:match?.kavita_series_id||0,
+            name:match?.kavita_series_name||'',libraryId:match?.kavita_library_id||0,
+            libraryName:match?.kavita_library_name||'',
+            libraryType:normalizeKavitaLibraryType(match?.kavita_library_type),
+            libraryTypeName:kavitaLibraryTypeLabel(match?.kavita_library_type),status:match?.status||'unchecked',
+            source:match?.match_source||'',sharedWith:match?.kavita_series_id>0?
+                (groups.get(match.kavita_series_id)||[]).filter(name=>name.toLocaleLowerCase()!==item.series.toLocaleLowerCase()):[]};
+    });
+    return {configured,enabled,rows,job:libraryKavitaJob?{...libraryKavitaJob}:null};
+}
+async function findLibraryKavitaMatch(series,query='') {
+    const name=await assertLocalLibrarySeries(series);
+    if(!libraryKavitaMatchingEnabled())throw new Error('Library matching is disabled in Settings.');
+    const term=String(query||name).trim();
+    let candidates=await searchKavitaSeries(term);
+    let libraryTypes;
+    try{libraryTypes=await fetchKavitaLibraryTypes();}
+    catch(_){libraryTypes=new Map();}
+    const preliminary=await findVerifiedVisualLibraryMatch(name,candidates,libraryTypes);
+    if(!preliminary.match&&localKavitaFolderPath(name))
+        candidates=await findPathCandidates(name,candidates);
+
+    const exact=findExactKavitaSeriesMatch(name,candidates);
+    const verified=new Map();
+    const plausible=[...exact.matches,...findRelaxedKavitaSeriesMatches(name,candidates),...candidates.filter(row=>kavitaSeriesPathMatches(localKavitaFolderPath(name),row))];
+    for(const row of plausible){
+        try{verified.set(row.id,await fetchLibraryKavitaSeries(row.id,libraryTypes));}catch(_){}
+    }
+    const enriched=candidates.map(row=>{
+        const actual=verified.get(row.id),libraryId=Number(actual?.libraryId||row.libraryId||0);
+        const libraryType=actual?.libraryType??libraryTypes.get(libraryId)?.type??normalizeKavitaLibraryType(row.libraryType);
+        return {...row,libraryId,libraryName:actual?.libraryName||row.libraryName||libraryTypes.get(libraryId)?.name||'',
+            libraryType,libraryTypeName:kavitaLibraryTypeLabel(libraryType)};
+    });
+    const verifiedMatch=await findVerifiedVisualLibraryMatch(name,candidates,libraryTypes,verified);
+    return {series:name,candidates:enriched,suggestedId:verifiedMatch.match?.id||0,ambiguous:verifiedMatch.ambiguous};
+}
+async function setLibraryKavitaMatch(series,seriesId){
+    const fingerprint=kavitaLibraryFingerprint();
+    const name=await assertLocalLibrarySeries(series);
+    if(!libraryKavitaMatchingEnabled())throw new Error('Library matching is disabled in Settings.');
+    const types=await fetchKavitaLibraryTypes().catch(()=>null);
+    const remote=await fetchLibraryKavitaSeries(seriesId,types);
+    saveLibraryKavitaMatch(name,remote,'manual','matched',fingerprint);
+    const results=await listLibraryKavitaMatches();
+    return results.rows.find(row=>row.series.toLocaleLowerCase()===name.toLocaleLowerCase());
+}
+async function clearLibraryKavitaMatch(series){
+    const name=await assertLocalLibrarySeries(series);
+    const fingerprint=kavitaLibraryFingerprint();
+    if(!fingerprint)throw new Error('Configure Kavita in Settings.');
+    db.prepare('DELETE FROM library_kavita_matches WHERE target_series=? AND server_fingerprint=?').run(name,fingerprint);
+    return {success:true};
+}
+let libraryKavitaJob=null;
+function libraryKavitaJobStatus(){return libraryKavitaJob?{...libraryKavitaJob}:null;}
+function startLibraryKavitaMatchScan(){
+    if(!libraryKavitaMatchingEnabled())throw new Error('Library matching is disabled in Settings.');
+    if(!kavitaLibraryFingerprint())throw new Error('Configure Kavita in Settings first.');
+    if(libraryKavitaJob?.status==='running')return {job:libraryKavitaJobStatus(),alreadyRunning:true};
+    const connection=kavitaLibraryFingerprint();
+    const job={id:crypto.randomUUID(),status:'running',total:0,checked:0,matched:0,unmatched:0,
+        ambiguous:0,errors:0,startedAt:new Date().toISOString(),finishedAt:null};
+    libraryKavitaJob=job;
+    (async()=>{
+        try{
+            const listing=await listLibrarySeries();job.total=listing.series.length;
+            const libraryTypes=await fetchKavitaLibraryTypes().catch(()=>new Map());
+            const pathCatalogCache={promise:null};
+            for(const folder of listing.series){
+                if(libraryKavitaJob!==job||!libraryKavitaMatchingEnabled()||kavitaLibraryFingerprint()!==connection){job.status='stopped';break;}
+                const name=folder.series;
+                try{
+                    const saved=getSavedLibraryKavitaMatch(name);
+                    if(saved?.match_source==='manual'&&saved.kavita_series_id>0){
+                        const actual=await fetchLibraryKavitaSeries(saved.kavita_series_id,libraryTypes);
+                        saveLibraryKavitaMatch(name,actual,'manual','matched',connection);job.matched++;
+                    }else{
+                        let candidates=await searchKavitaSeries(name);
+                        let proposed=await findVerifiedVisualLibraryMatch(name,candidates,libraryTypes);
+                        if(!proposed.match){
+                            candidates=await findPathCandidates(name,candidates,pathCatalogCache);
+                            proposed=await findVerifiedVisualLibraryMatch(name,candidates,libraryTypes);
+                        }
+                        if(proposed.match){
+                            saveLibraryKavitaMatch(name,proposed.match,'automatic','matched',connection);job.matched++;
+                        }else{
+                            saveLibraryKavitaMatch(name,null,'automatic',proposed.status,connection);
+                            job[proposed.ambiguous?'ambiguous':'unmatched']++;
+                        }
+                    }
+                }catch(error){
+                    job.errors++;
+                    log(`[KAVITA MATCH] Could not match ${name}: ${error.message}`,'WARN');
+
+                }
+                job.checked++;
+            }
+            if(job.status==='running')job.status='completed';
+        }catch(error){job.status='failed';job.error=error.message;}
+        job.finishedAt=new Date().toISOString();
+    })().catch(error=>{job.status='failed';job.error=error.message;job.finishedAt=new Date().toISOString();});
+    return {job:libraryKavitaJobStatus(),alreadyRunning:false};
+}
 function getKavitaConnectionStatus() {
     const config = getKavitaConnectionConfig();
     return { baseUrl: config.baseUrl, hasApiKey: Boolean(config.apiKey), configured: Boolean(config.baseUrl && config.apiKey) };
 }
 
 let kavitaImageCompatibilityLogged = false;
-async function kavitaApiRequest(route, { config = getKavitaConnectionConfig(), image = false } = {}) {
+async function kavitaApiRequest(route, { config = getKavitaConnectionConfig(), image = false, method = 'GET', json = undefined } = {}) {
     if (!config.baseUrl || !config.apiKey) throw new Error('Configure and test your Kavita URL and API key first.');
     const target = new URL(`${config.baseUrl}${route.startsWith('/') ? route : `/${route}`}`);
     const headers = { 'x-api-key': config.apiKey, accept: image ? 'image/*' : 'application/json' };
+    if(json!==undefined)headers['content-type']='application/json';
 
     const sendRequest = async requestUrl => {
         try {
             return await fetch(requestUrl, {
-                method: 'GET', headers, redirect: 'error',
+                method, headers, ...(json===undefined?{}:{body:JSON.stringify(json)}), redirect: 'error',
                 signal: AbortSignal.timeout(25000)
             });
         } catch (error) {
@@ -1014,29 +1303,71 @@ async function saveKavitaConnection({ baseUrl, apiKey } = {}) {
 }
 
 async function searchKavitaSeries(query) {
-    const term = String(query || '').trim().slice(0, 160);
-    if (term.length < 2) throw new Error('Enter at least two characters to search Kavita.');
-    const data = await kavitaApiRequest(`/api/Search/search?queryString=${encodeURIComponent(term)}&includeChapterAndFiles=false`);
-    const series = Array.isArray(data?.series) ? data.series : [];
-    return series.filter(item => Number.isSafeInteger(Number(item.seriesId)) && Number(item.seriesId) > 0).slice(0, 50).map(item => ({
-        id: Number(item.seriesId),
-        name: String(item.name || item.originalName || item.localizedName || `Kavita series ${item.seriesId}`),
-        originalName: String(item.originalName || ''),
-        localizedName: String(item.localizedName || ''),
-        libraryName: String(item.libraryName || ''),
-        volumeCount: Number(item.volumeCount || 0),
-        chapterCount: Number(item.chapterCount || 0)
-    }));
+    const terms=kavitaSeriesSearchTerms(query);
+    if(!terms.length)throw new Error('Enter at least two characters to search Kavita.');
+    const results=new Map();let firstError=null,successful=false;
+    for(const term of terms){
+        try{
+            const data=await kavitaApiRequest(`/api/Search/search?queryString=${encodeURIComponent(term)}&includeChapterAndFiles=false`);
+            successful=true;
+            for(const item of Array.isArray(data?.series)?data.series:[]){
+                const id=Number(item.seriesId??item.id);
+                if(!Number.isSafeInteger(id)||id<=0||results.has(id))continue;
+                results.set(id,{
+                    id,name:String(item.name||item.originalName||item.localizedName||`Kavita series ${id}`),
+                    originalName:String(item.originalName||''),localizedName:String(item.localizedName||''),
+                    libraryName:String(item.libraryName||''),libraryId:Number(item.libraryId||0),
+                    libraryType:normalizeKavitaLibraryType(item.libraryType),
+                    folderPath:String(item.folderPath||''),lowestFolderPath:String(item.lowestFolderPath||''),
+                    volumeCount:Number(item.volumeCount||0),chapterCount:Number(item.chapterCount||0)
+                });
+            }
+        }catch(error){if(!firstError)firstError=error;}
+    }
+    if(!successful&&firstError)throw firstError;
+    return [...results.values()].slice(0,100);
+}
+
+async function findVisualLibraryKavitaSeriesMatch(series) {
+    const localName=String(series||'').trim();
+    let candidates=await searchKavitaSeries(localName);
+
+    const types=await fetchKavitaLibraryTypes().catch(()=>new Map());
+    let verified=await findVerifiedVisualLibraryMatch(localName,candidates,types);
+    if(!verified.match&&localKavitaFolderPath(localName)){
+        candidates=await findPathCandidates(localName,candidates);
+        verified=await findVerifiedVisualLibraryMatch(localName,candidates,types);
+    }
+    return verified;
 }
 
 async function findKavitaSeriesMatch(series) {
     const localName = String(series || '').trim();
     if (localName.length < 2) throw new Error('Select a manga with a title containing at least two characters.');
-    const rows = await searchKavitaSeries(localName);
+
+    const linked = libraryKavitaMatchingEnabled() ? getSavedLibraryKavitaMatch(localName) : null;
+    if (linked?.status === 'matched' && Number(linked.kavita_series_id) > 0) {
+        try {
+            const actual = await fetchLibraryKavitaSeries(Number(linked.kavita_series_id));
+            if (isVisualKavitaLibraryType(actual.libraryType) || linked.match_source === 'manual') {
+                return { match: actual, ambiguous: false, exactMatches: [actual], suggestions: [actual] };
+            }
+        } catch (_) {
+
+        }
+    }
+
+    let rows = await searchKavitaSeries(localName);
     const exact = findExactKavitaSeriesMatch(localName, rows);
+    const types = await fetchKavitaLibraryTypes().catch(() => new Map());
+    let verified = await findVerifiedVisualLibraryMatch(localName, rows, types);
+    if(!verified.match&&localKavitaFolderPath(localName)){
+        rows=await findPathCandidates(localName,rows);
+        verified=await findVerifiedVisualLibraryMatch(localName,rows,types);
+    }
     return {
-        match: exact.match,
-        ambiguous: exact.matches.length > 1,
+        match: verified.match,
+        ambiguous: verified.ambiguous,
         exactMatches: exact.matches,
         suggestions: rows.slice(0, 12)
     };
@@ -1300,11 +1631,17 @@ async function setKavitaAutoCover(series, enabled, forceRefresh = false, selecte
         };
     }
 
-    const requestedId = Number(selectedKavitaSeriesId || linkedSource?.kavitaSeriesId || 0);
+    let requestedId = Number(selectedKavitaSeriesId || linkedSource?.kavitaSeriesId || 0);
+    let matchedName = '';
+    if (!Number.isSafeInteger(requestedId) || requestedId <= 0) {
+        const verified = await findKavitaSeriesMatch(target.value);
+        requestedId = Number(verified.match?.id || 0);
+        matchedName = String(verified.match?.name || '');
+    }
     if (!Number.isSafeInteger(requestedId) || requestedId <= 0) {
         throw new Error('PanelKeeper could not identify the matching Kavita series automatically. Use the inline Kavita search to select the correct series.');
     }
-    const requestedName = String(selectedKavitaSeriesName || linkedSource?.kavitaSeriesName || '').trim().slice(0, 300);
+    const requestedName = String(selectedKavitaSeriesName || linkedSource?.kavitaSeriesName || matchedName).trim().slice(0, 300);
     const linkChanged = Number(linkedSource?.kavitaSeriesId || 0) !== requestedId;
     const coverExists = await fs.pathExists(kavitaCoverPath);
     const needsFetch = Boolean(forceRefresh || linkChanged || !coverExists || path.extname(kavitaCoverPath).toLowerCase() !== '.webp');
@@ -4227,7 +4564,7 @@ async function whitelistVisualIndex() {
                         row.visual_ratio = record.ratio;
                         row.visual_insufficient = record.insufficient;
                     }
-                } catch (_) {   }
+                } catch (_) { }
             }
             autoLinkLegacyImageVariants('whitelist',rows);
             return new VisualWhitelistIndex(rows);
@@ -4253,7 +4590,7 @@ async function blacklistVisualIndex() {
                     update.run(record.pixels,record.signature,record.ratio,record.insufficient,row.id);
                     Object.assign(row,{visual_pixels:record.pixels,visual_signature:record.signature,
                         visual_ratio:record.ratio,visual_insufficient:record.insufficient});
-                } catch (_) {   }
+                } catch (_) { }
             }
             autoLinkLegacyImageVariants('blacklist',rows);
             return new VisualWhitelistIndex(rows);
@@ -6272,7 +6609,7 @@ async function renameLibrarySeriesCaseOnly(oldName, newName) {
             ['series_special_numbers','series'], ['series_volume_settings','series'],
             ['series_ignored_terms','series'], ['missing_chapter_tracker','series'],
             ['series_cover_rules','target_series'],
-            ['series_kavita_cover_sources','target_series'], ['series_chapter_cover_designs','target_series']
+            ['series_kavita_cover_sources','target_series'], ['library_kavita_matches','target_series'], ['series_chapter_cover_designs','target_series']
         ];
         const updateMain = db.transaction(() => {
             for (const [table, column] of mainPathColumns) {
@@ -6461,6 +6798,7 @@ async function renameLibrarySeries(oldName, newName) {
             };
             movePrimarySetting('series_cover_rules', 'target_series');
             movePrimarySetting('series_kavita_cover_sources', 'target_series');
+            movePrimarySetting('library_kavita_matches', 'target_series');
             movePrimarySetting('series_chapter_cover_designs', 'target_series');
             renameSeriesVolumeMode(oldValidation.value, newValidation.value);
             renameSeriesIgnoredTerms(oldValidation.value, newValidation.value);
@@ -11242,6 +11580,12 @@ module.exports = {
     fetchComicInfoKavitaMetadata,
     getComicInfoPolicy,
     getKavitaConnectionStatus,
+    listLibraryKavitaMatches,
+    findLibraryKavitaMatch,
+    setLibraryKavitaMatch,
+    clearLibraryKavitaMatch,
+    startLibraryKavitaMatchScan,
+    libraryKavitaJobStatus,
     kavitaManualFullScanStatus,
     requestKavitaManualFullScan,
     saveKavitaConnection,

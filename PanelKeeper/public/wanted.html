@@ -7,14 +7,17 @@
 <meta name="theme-color" content="#090807">
 <title>Wanted Chapters · PanelKeeper</title>
 <link rel="stylesheet" href="/wanted.css">
+<link rel="stylesheet" href="/page-switcher.css?v=1.14.30">
+<script src="/page-switcher.js?v=1.14.30" defer></script>
 </head>
 <body>
 <header class="app-header">
   <div class="header-inner">
     <div class="brand">
-      <a class="brand-mark" href="/" title="PanelKeeper home" aria-label="PanelKeeper home">P</a>
-      <div><div class="brand-name">PanelKeeper</div><div class="brand-subtitle">Manga Library Manager</div></div>
+      <button class="brand-mark" type="button" onclick="window.location.reload()" aria-label="Reload Wanted Chapters" title="Reload Wanted Chapters">P</button>
+      <div><div class="brand-name"><button class="page-switcher-trigger" type="button" data-page-switcher aria-haspopup="dialog" title="Choose a PanelKeeper page">PanelKeeper <span aria-hidden="true">⌄</span></button></div><div class="brand-subtitle">Manga Library Manager</div></div>
     </div>
+    <span id="serverPill" class="server-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="serverPillText">Checking server…</span></span>
   </div>
 </header>
 <main class="shell">
@@ -27,7 +30,7 @@
     <h2>Library gaps</h2>
     <div class="work-metric">
       <strong class="work-metric-number" id="sum-series">—</strong>
-      <div class="work-metric-text"><strong>Series with gaps</strong><span>Scanned manga with chapter gaps, matching Library Manager. Incoming-only and tracked-only series are not included.</span></div>
+      <div class="work-metric-text"><strong>Series with gaps</strong><span>Manga with chapter gaps in the latest Library Manager inventory.</span></div>
     </div>
     <div class="work-metric">
       <strong class="work-metric-number" id="sum-missing">—</strong>
@@ -69,7 +72,8 @@
 <section class="cards" id="results" aria-label="Series chapter worklist"><div class="empty">Loading library inventory and download folder…</div></section>
 <nav class="pager" aria-label="Results pagination"><button class="btn" id="previous">← Previous</button><span id="pager">—</span><button class="btn" id="next">Next →</button></nav>
 
-</main><button id="backToTop" class="btn back-to-top" type="button" title="Back to top" aria-label="Back to top">↑</button><div class="toast hidden" role="status" id="toast"></div>
+</main>
+<footer class="page-version-footer" aria-label="Installed PanelKeeper version">PanelKeeper · Version <span data-page-version>Checking…</span></footer><button id="backToTop" class="btn back-to-top" type="button" title="Back to top" aria-label="Back to top">↑</button><div class="toast hidden" role="status" id="toast"></div>
 
 <div id="appDialogBackdrop" class="app-dialog-backdrop" aria-hidden="true">
   <section class="app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="appDialogTitle" aria-describedby="appDialogMessage">

@@ -293,6 +293,21 @@ db.exec(`
         updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS library_kavita_matches (
+        target_series TEXT PRIMARY KEY COLLATE NOCASE,
+        server_fingerprint TEXT NOT NULL,
+        kavita_series_id INTEGER NOT NULL DEFAULT 0,
+        kavita_series_name TEXT NOT NULL DEFAULT '',
+        kavita_library_id INTEGER NOT NULL DEFAULT 0,
+        kavita_library_name TEXT NOT NULL DEFAULT '',
+        kavita_library_type INTEGER NOT NULL DEFAULT -1,
+        match_source TEXT NOT NULL DEFAULT 'automatic',
+        status TEXT NOT NULL DEFAULT 'unmatched',
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_library_kavita_matches_id
+        ON library_kavita_matches(server_fingerprint, kavita_series_id);
+
     CREATE TABLE IF NOT EXISTS cover_update_jobs (
         id TEXT PRIMARY KEY,
         series TEXT NOT NULL,
@@ -415,6 +430,10 @@ if (!db.prepare('PRAGMA table_info(recovery_items)').all().some(column => column
     db.exec("ALTER TABLE recovery_items ADD COLUMN recovery_kind TEXT NOT NULL DEFAULT 'archived'");
 
     db.prepare("UPDATE recovery_items SET recovery_kind='pre-edit' WHERE recovery_kind='archived' AND (backup_path LIKE '%-before-page-edit-%' OR backup_path LIKE '%-before-image-cleanup-%' OR backup_path LIKE '%-before-jxl-conversion-%')").run();
+}
+
+if (!db.prepare('PRAGMA table_info(library_kavita_matches)').all().some(column => column.name === 'kavita_library_type')) {
+    db.exec('ALTER TABLE library_kavita_matches ADD COLUMN kavita_library_type INTEGER NOT NULL DEFAULT -1');
 }
 
 const recoveryCols = new Set(db.prepare('PRAGMA table_info(recovery_items)').all().map(col => col.name));

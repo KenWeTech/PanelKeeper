@@ -8,8 +8,16 @@ const db = require('./database');
 const qcDb = require('./qc-database');
 const manager = require('./manager');
 const activityHistory = require('./utils/activity-history');
-const { displayConflictReason } = require('./utils/conflict-quality-reasons');
+const { createCuratorService } = require('./utils/curator-service');
+const { createPresetStore } = require('./utils/curator-preset-store');
 const wantedFeed = require('./utils/wanted-chapter-feed').makeWantedFeed({db,manager,qcDb});
+const curator = createCuratorService({
+    presetStore:createPresetStore(db),
+    getHealthSeries: () => wantedFeed.getHealthSeries(),
+    getConnection: () => ({ baseUrl: manager.getSetting('kavitaBaseUrl',''), apiKey: manager.getSetting('kavitaApiKey','') }),
+    record: event => { try { activityHistory.record(event); } catch (_) {} }
+});
+const { displayConflictReason } = require('./utils/conflict-quality-reasons');
 const githubReleaseStatus = require('./utils/github-release-status').createGithubReleaseStatus({ installedVersion: require('./package.json').version });
 const { isJxlPage, previewJxlEntry } = require('./utils/jxl-preview-utils');
 const { resolveSchedulerTimezone, schedulerDateValue, elapsedSecondsBetween, resolveElapsedSeconds, calculateNextCronRun, describeCronSchedule, parseScheduleStartTime, buildPresetCron, normalizeScheduleStartTime, cronRunsAtMidnight, inferSchedulePreset } = require('./utils/scheduler-utils');
@@ -34,15 +42,128 @@ app.use((req, res, next) => {
 });
 
 app.get('/wanted.html', (req,res)=>res.redirect(302,'/wanted'));
-app.use(express.static(PUBLIC_DIR, { index: false, fallthrough: true }));
+app.use(express.static(PUBLIC_DIR, { index: false, fallthrough: true, setHeaders: (res,filePath) => {
+    if (/[/\\]curator\.(?:js|css|html)$/.test(filePath)) res.setHeader('Cache-Control','no-store');
+} }));
 app.get('/', (req, res) => res.sendFile(INDEX_PATH));
 
 app.get('/wanted', (req,res)=>res.sendFile(path.join(PUBLIC_DIR,'wanted.html')));
+app.get('/curator.html', (req,res)=>res.redirect(302, '/curator'));
+app.get('/curator', (req,res)=>{res.set('Cache-Control','no-store');res.sendFile(path.join(PUBLIC_DIR,'curator.html'),{lastModified:false});});
 app.get('/favicon.ico', (req, res) => res.status(204).end());
 
 function asyncRoute(handler) {
     return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
+
+function curatorReadError(res, error) {
+    const message = String(error?.message || 'Curator request failed.');
+    res.status(error?.status || (/^(Invalid|Enter |Choose |Unsupported |Unknown |Import |Only |Cannot |Collection |Filter |The preview|A filter|A collection|A selected|A Paperback|This Kavita|The connected|Another Curator|Confirm |Connected |No |Kavita did not|Multiple collections|Preset |A saved preset|Select Smart Filters|Select 1|Select existing|The source|Server-local|Named references|Maximum 200|More than |Library inventory |Paste )/.test(message) ? 400 : 502)).json({ error: message });
+}
+function curatorMutatingRequest(req, res, next) {
+    if (req.get('x-curator-request') !== '1') return res.status(403).json({error:'Curator requires a same-origin request.'});
+    const origin=req.get('origin');
+    if (origin) {
+        try { if (new URL(origin).host !== req.get('host')) return res.status(403).json({error:'Cross-origin requests are not allowed.'}); }
+        catch (_) { return res.status(403).json({error:'Invalid request origin.'}); }
+    }
+    next();
+}
+function curatorSafe(value) {
+    if (Array.isArray(value)) return value.map(curatorSafe);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
+        .filter(([key]) => !/(api.?key|token|password|secret|auth.?key|folderPath|lowestFolderPath)/i.test(key))
+        .map(([key, item]) => [key, curatorSafe(item)]));
+    return value;
+}
+app.get('/api/curator/status', asyncRoute(async (req,res) => {
+    try { res.json(await curator.status()); } catch (error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/collections', asyncRoute(async (req,res) => {
+    try { res.json((await curator.collections()).map(({raw,...row})=>row)); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/collections/:id', asyncRoute(async (req,res) => {
+    try { const {raw,...row}=await curator.getCollection(req.params.id); res.json(row); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/series-search', asyncRoute(async (req,res) => {
+    try { res.json(await curator.searchSeries(req.query.query)); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/filters', asyncRoute(async (req,res) => {
+    try { res.json((await curator.filters()).map(({encoded,...row})=>row)); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/filters/options', asyncRoute(async (req,res) => {
+    try { res.json(await curator.filterOptions()); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/filters/:id', asyncRoute(async (req,res) => {
+    try { res.json(curatorSafe(await curator.filterPreview(req.params.id))); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/filters/:id/share', asyncRoute(async (req,res) => {
+    try { res.set('Cache-Control','no-store').json(await curator.exportFilter(req.params.id)); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/layout/:type', asyncRoute(async (req,res) => {
+    try { res.json(curatorSafe(await curator.layout(req.params.type))); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/presets', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.presetList()); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/presets/legacy', asyncRoute(async(req,res)=>{
+    try { res.set('Cache-Control','no-store').json(await curator.presetLegacyList()); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/presets/legacy/:id', asyncRoute(async(req,res)=>{
+    try { res.set('Cache-Control','no-store').json(await curator.presetLegacyGet(req.params.id)); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/presets/:id', asyncRoute(async(req,res)=>{
+    try { res.set('Cache-Control','no-store').json(await curator.presetGet(req.params.id)); } catch(error) { curatorReadError(res,error); }
+}));
+app.get('/api/curator/export', asyncRoute(async (req,res) => {
+    try { res.set('Cache-Control','no-store').json(await curator.exportCollections()); } catch(error) { curatorReadError(res,error); }
+}));
+app.use('/api/curator', (req,res,next)=> req.method === 'GET' ? next() : curatorMutatingRequest(req,res,next));
+app.post('/api/curator/import/preview', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.previewImport(req.body?.data,req.body?.selections)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/import/apply', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.applyImport(req.body?.planId)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/collections/reorganize/preview', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.previewCollectionReorganization(req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/collections/reorganize/apply', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.applyCollectionReorganization(req.body?.planId)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/collections/:id/action', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.collectionUpdate(req.params.id,req.body?.action,req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/health/preview', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.healthCollectionPreview(req.body?.kind,req.body?.selections)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/presets/capture', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.presetCapture(req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/presets/import', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.presetImport(req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/presets/action', asyncRoute(async(req,res)=>{
+    try { res.json(req.body?.action==='rename' ? await curator.presetRename(req.body?.id,req.body?.name) : req.body?.action==='delete' ? await curator.presetDelete(req.body?.id) : (()=>{throw new Error('Unknown preset action.');})()); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/filters/save', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.saveFilter(req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/filters/share-draft', asyncRoute(async(req,res)=>{
+    try { res.set('Cache-Control','no-store').json(await curator.shareDraft(req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/filters/import', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.importFilter(req.body?.data)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/filters/preview', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.previewFilter(req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/filters/action', asyncRoute(async(req,res)=>{
+    try { res.json(await curator.filterOperation(req.body?.action,req.body)); } catch(error) { curatorReadError(res,error); }
+}));
+app.post('/api/curator/layout/:type/action', asyncRoute(async(req,res)=>{
+    try { res.json(curatorSafe(await curator.layoutOperation(req.params.type,req.body?.action,req.body))); } catch(error) { curatorReadError(res,error); }
+}));
 
 function sendError(res, error, status = 500) {
     res.status(status).json({ error: error?.message || String(error) });
@@ -497,7 +618,7 @@ const notificationSettingKeys = [
 ];
 const allowedSettings = new Set([
     'sourceRoot', 'destination', 'sourceFolderMode', 'webhookUrl', 'cronSchedule', 'pipelineOrder',
-    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'historyRetentionDays', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports', 'kavitaRescanLibraryThreshold', 'logRetention', 'schedulerTimezone',
+    'autoQC', 'automaticFullQCEnabled', 'autoQCIntervalHours', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', 'comicInfoPolicy', 'comicInfoGlobalTemplate', 'comicInfoSeriesTemplates', 'backupRetentionDays', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'historyRetentionDays', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports', 'kavitaRescanLibraryThreshold', 'kavitaLibraryMatchingEnabled', 'logRetention', 'schedulerTimezone',
     'logFileMaxMB', 'minimumFileAgeSeconds', ...notificationSettingKeys
 ]);
 app.post('/api/settings', (req, res) => {
@@ -521,10 +642,10 @@ app.post('/api/settings', (req, res) => {
                 return sendError(res, new Error('Automatic QC actions must be enabled or disabled.'), 400);
             }
         }
-        if (['recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports'].includes(key) && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
+        if (['recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports', 'kavitaLibraryMatchingEnabled'].includes(key) && !['true', 'false', '1', '0'].includes(value.toLowerCase())) {
             return sendError(res, new Error('Setting must be enabled or disabled.'), 400);
         }
-        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
+        if (['autoQC', 'automaticFullQCEnabled', 'recoveryAutoExpire', 'coverRecoverySnapshots', 'historyAutoPrune', 'kavitaRescanOnChanges', 'kavitaRescanImports', 'kavitaRescanEdits', 'kavitaRescanCovers', 'kavitaRescanUseLibraryForImports', 'kavitaLibraryMatchingEnabled', ...AUTO_QC_ACTION_KEYS, 'removeComicInfo', ...notificationSettingKeys].includes(key)) value = value === 'true' || value === '1' ? 'true' : 'false';
         if (key === 'kavitaRescanLibraryThreshold' && (!/^\d+$/.test(value) || (Number(value) !== 0 && (Number(value) < 3 || Number(value) > 250)))) {
             return sendError(res, new Error('Kavita library scan threshold must be 0 or 3–250 series.'), 400);
         }
@@ -582,7 +703,7 @@ app.get('/api/mappings', (req, res) => {
                     destinationChapterCount = fs.readdirSync(destinationPath, { withFileTypes: true })
                         .filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.cbz').length;
                 }
-            } catch (_) {   }
+            } catch (_) { }
             const normalizedSources = sourcePaths.length ? sourcePaths : (sourcePath ? [{ id: null, source_folder: row.source_folder, source_path: sourcePath, source_file_count: row.source_file_count, last_seen: row.source_last_seen }] : []);
             return {
                 ...row,
@@ -1719,6 +1840,16 @@ app.delete('/api/wanted/track', (req,res)=>{
 });
 
 app.get('/api/library/series', asyncRoute(async (req, res) => res.json(await manager.listLibrarySeries())));
+
+app.get('/api/library/kavita/matches', asyncRoute(async(req,res)=>res.json(await manager.listLibraryKavitaMatches())));
+app.get('/api/library/kavita/lookup', asyncRoute(async(req,res)=>res.json(await manager.findLibraryKavitaMatch(req.query.series,req.query.query))));
+app.post('/api/library/kavita/matches', asyncRoute(async(req,res)=>res.json(await manager.setLibraryKavitaMatch(req.body?.series,req.body?.seriesId))));
+app.delete('/api/library/kavita/matches', asyncRoute(async(req,res)=>res.json(await manager.clearLibraryKavitaMatch(req.body?.series))));
+app.post('/api/library/kavita/scan', (req,res)=>{
+    try{res.status(202).json(manager.startLibraryKavitaMatchScan());}
+    catch(error){sendError(res,error,400);}
+});
+app.get('/api/library/kavita/scan', (req,res)=>res.json({job:manager.libraryKavitaJobStatus()}));
 app.post('/api/library/scan', (req, res) => {
     try { res.status(202).json({ success: true, job: manager.startLibraryCatalogScan('manual library inventory refresh') }); }
     catch (error) { sendError(res, error, 400); }
