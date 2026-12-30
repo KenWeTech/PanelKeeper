@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#090807">
+<title>Curator · PanelKeeper</title>
+<link rel="stylesheet" href="/curator.css?v=1.14.32">
+<script src="/curator-import.js?v=1.14.27" defer></script>
+<script src="/curator.js?v=1.14.32" defer></script>
+<link rel="stylesheet" href="/page-switcher.css?v=1.14.30">
+<script src="/page-switcher.js?v=1.14.30" defer></script>
+</head>
+<body>
+<header class="app-header"><div class="header-inner">
+  <div class="brand"><button class="brand-mark" type="button" onclick="window.location.reload()" aria-label="Reload Curator" title="Reload Curator">P</button><div><div class="brand-name"><button class="page-switcher-trigger" type="button" data-page-switcher aria-haspopup="dialog" title="Choose a PanelKeeper page">PanelKeeper <span aria-hidden="true">⌄</span></button></div><div class="brand-subtitle">Manga Library Manager</div></div></div>
+  <button type="button" class="pill curator-connection" id="connection-check" aria-label="Kavita connection status. Click to recheck." title="Recheck Kavita connection"><span class="dot" id="connection-dot" aria-hidden="true"></span><span id="connection-label">Kavita · Checking…</span></button>
+</div></header>
+<main class="shell curator-shell">
+ <section class="page-head"><div><h1 class="title">Curator</h1><p class="sub">Manage Kavita collections, Smart Filters, and dashboard and sidebar layouts.</p></div></section>
+ <div class="curator-account" id="account-info" aria-live="polite">Checking Kavita account…</div>
+ <nav class="curator-nav" aria-label="Curator navigation">
+   <button class="active" type="button" data-area="collections">Collections</button>
+   <button type="button" data-area="filters">Smart Filters</button>
+   <button type="button" data-area="presets">Presets</button>
+   <button type="button" data-area="layout">Dashboard &amp; Sidebar</button>
+   <button type="button" data-area="import">Import &amp; Export</button>
+ </nav>
+ <div class="curator-message" role="status" aria-live="polite" id="message" hidden></div>
+ <section class="curator-section" id="area-collections" aria-label="Collections">
+   <div class="curator-section-head"><div><h2>Collections</h2></div><div class="curator-actions"><button class="btn" id="collection-refresh">Refresh Collections</button><button class="btn" id="collection-merge-open">Merge Collections</button><button class="btn primary" id="collection-new">New Collection</button></div></div>
+   <div id="collection-merge" class="curator-detail" hidden>
+     <div class="curator-section-head"><h3>Merge Collections</h3><button class="btn" id="collection-merge-close">Close</button></div>
+     <div class="curator-tools"><label>From Collection<select id="merge-source"></select></label><label>Into Collection<select id="merge-target"></select></label><label>After Merge<select id="merge-after"><option value="keep">Keep Source Collection</option><option value="delete">Delete Source Collection</option></select></label></div>
+     <div class="curator-actions"><button class="btn primary" id="merge-preview">Preview Merge</button><button class="btn" id="merge-apply" disabled>Apply Merge</button></div>
+     <div id="merge-result" class="curator-definition" hidden></div>
+   </div>
+   <div id="collection-detail" class="curator-detail curator-workspace" hidden>
+     <div class="curator-section-head"><div><h3 id="collection-detail-name">Collection</h3><span id="collection-detail-count" class="hint"></span></div><div class="curator-actions"><button id="members-add" class="btn primary">Add Series</button><button id="collection-rename" class="btn">Edit Details</button><button id="collection-delete" class="btn danger">Delete Collection</button><button id="collection-close" class="btn">Close</button></div></div>
+     <div id="member-add-panel" class="curator-detail" hidden>
+       <div class="curator-section-head"><h3>Add Series to Collection</h3><button id="member-add-close" class="btn small">Close</button></div>
+       <div class="curator-tools"><label>Search Kavita Series<input id="member-add-query" type="search" maxlength="160" placeholder="Search by series title…"></label><button id="member-add-search" class="btn">Search</button></div>
+       <div id="member-add-status" class="hint" role="status" aria-live="polite"></div>
+       <div id="member-add-results" class="curator-list"></div>
+       <div id="member-add-selected" class="curator-definition" hidden></div>
+       <div class="curator-actions member-add-actions"><button id="member-add-confirm" class="btn primary" disabled>Add Selected Series</button><button id="member-add-clear" class="btn" disabled>Clear Selection</button></div>
+     </div>
+     <div class="curator-tools"><label>Find members <input type="search" id="member-search" placeholder="Series title…"></label><label>Members per page <select id="member-size"><option value="10">10</option><option value="25" selected>25</option><option value="50">50</option></select></label></div>
+     <div id="member-list" class="curator-list"></div><div class="curator-pager" id="member-pager"></div>
+     <div class="curator-actions"><button id="members-remove" class="btn danger">Remove Selected Members</button><button id="members-split" class="btn">Split Selected Members</button></div>
+     <div id="collection-split" class="curator-detail" hidden>
+       <div class="curator-section-head"><h3>Split Collection</h3><button class="btn" id="collection-split-close">Close</button></div>
+       <div class="curator-tools"><label>New Collection Name<input id="split-name" maxlength="160" placeholder="New collection"></label><label>Split Action<select id="split-mode"><option value="move">Move to New Collection</option><option value="copy">Copy to New Collection</option></select></label></div>
+       <div class="curator-actions"><button id="split-preview" class="btn primary">Preview Split</button><button id="split-apply" class="btn" disabled>Apply Split</button></div>
+       <div id="split-result" class="curator-definition" hidden></div>
+     </div>
+   </div>
+   <div class="curator-tools"><label>Search collections <input type="search" id="collection-search" placeholder="Collection name…"></label><label>Show per page <select id="collection-size"><option value="5">5</option><option value="10" selected>10</option><option value="25">25</option><option value="50">50</option></select></label></div>
+   <div id="collection-list" class="curator-list" aria-live="polite"></div><div class="curator-pager" id="collection-pager"></div>
+   <div class="curator-starter-area"><h3>Library Health Collections</h3><p class="hint">Build collections from current chapter gaps and broken CBZ findings. Applying a preview updates their membership to reflect the current results.</p>
+   <div class="curator-actions"><button class="btn" id="collection-gaps-preview">Review Series With Gaps</button><button class="btn" id="collection-broken-preview">Review Series With Broken CBZs</button></div></div>
+ </section>
+ <section class="curator-section" id="area-filters" aria-label="Smart Filters" hidden>
+   <div class="curator-section-head"><div><h2>Smart Filters</h2><p class="hint">Create, edit and share Kavita Series Smart Filters.</p></div><div class="curator-actions"><button class="btn" id="filters-refresh">Refresh Filters</button><button class="btn" id="filters-paste">Paste JSON</button><button class="btn primary" id="filters-new">New Smart Filter</button></div></div>
+   <div id="filter-view" class="curator-detail curator-workspace" hidden><div class="curator-section-head"><h3 id="filter-view-name">Smart Filter Rules</h3><button id="filter-view-close" class="btn small">Close</button></div><div id="filter-view-rules" class="curator-definition"></div></div>
+   <div id="filter-paste-panel" class="curator-detail curator-workspace" hidden>
+      <div class="curator-section-head"><h3>Import Smart Filter JSON</h3><button id="filter-paste-close" class="btn small">Close</button></div>
+      <label class="curator-field">Paste a Curator Smart Filter JSON export<textarea id="filter-paste-input" rows="9" spellcheck="false" placeholder='{"schema":"panelkeeper-curator-smart-filter/v2",...}'></textarea></label>
+      <div class="curator-actions"><button class="btn primary" id="filter-paste-load">Load Into Editor</button></div>
+   </div>
+   <div id="filter-detail" class="curator-detail curator-workspace" hidden>
+     <div class="curator-section-head"><h3 id="filter-detail-name">Smart Filter Editor</h3><button id="filter-detail-close" class="btn">Close Editor</button></div>
+     <div id="filter-editor-issues" class="curator-message" hidden></div>
+     <div id="filter-readonly-summary" class="curator-definition" hidden></div>
+     <div id="filter-builder">
+       <div class="curator-filter-scope" aria-label="Series Smart Filter scope">
+         <label class="curator-field">Applies To
+           <select id="filter-scope"><option value="global">All Libraries (Global)</option><option value="library">Selected Library</option><option value="collection">Selected Collection</option><option value="custom" disabled>Custom Native Rules</option></select>
+         </label>
+         <label class="curator-field" id="filter-scope-choice" hidden>Choose Library or Collection<select id="filter-scope-value"></select></label>
+         <p class="hint" id="filter-scope-note">All accessible series are included unless you choose a library or collection.</p>
+       </div>
+       <div class="curator-filter-meta">
+         <label class="curator-field">Filter Name<input id="filter-name" type="text" maxlength="160" placeholder="My Smart Filter"></label>
+         <label class="curator-field">Match Rules<select id="filter-combination"><option value="1">All rules (AND)</option><option value="0">Any rule (OR)</option></select></label>
+         <label class="curator-field">Sort By<select id="filter-sort"></select></label>
+         <label class="curator-field">Order<select id="filter-sort-direction"><option value="1">Ascending</option><option value="0">Descending</option></select></label>
+         <label class="curator-field">Limit Results (0 = All)<input id="filter-limit" type="number" min="0" max="100000" value="0"></label>
+       </div>
+       <div class="curator-section-head"><h3>Rules</h3><button class="btn" id="filter-add-rule">Add Rule</button></div>
+       <div id="filter-rules" class="curator-filter-rules"></div>
+       <div class="curator-actions curator-filter-footer">
+         <button class="btn" id="filter-preview">Preview Results</button>
+         <button class="btn" id="filter-copy">Copy JSON</button><button class="btn" id="filter-save-preset">Save as Preset</button>
+         <button class="btn primary" id="filter-save">Save Smart Filter</button>
+       </div>
+       <div id="filter-preview-results" class="curator-definition" hidden></div>
+     </div>
+   </div>
+   <div id="filter-share-area" class="curator-detail curator-workspace" hidden><div class="curator-section-head"><h3>Shareable Curator JSON</h3><button class="btn small" id="filter-share-close">Close</button></div><label class="curator-field"><textarea id="filter-share-json" rows="10" spellcheck="false" readonly aria-label="Shareable Smart Filter JSON"></textarea></label><div class="curator-actions"><button class="btn" id="filter-export-json">Export JSON</button></div></div>
+   <div class="curator-tools"><label>Search filters <input type="search" id="filters-search" placeholder="Filter name…"></label></div>
+   <div id="filter-list" class="curator-list"></div>
+ </section>
+ <section class="curator-section" id="area-layout" aria-label="Dashboard and sidebar" hidden>
+   <div class="curator-section-head"><div><h2>Dashboard &amp; Sidebar</h2><p class="hint">Arrange Smart Filters on Kavita’s dashboard and sidebar, including their order and visibility.</p></div><button class="btn" id="layout-refresh">Refresh Layout</button></div>
+   <div class="curator-tools"><label>Layout <select id="layout-type"><option value="dashboard">Dashboard</option><option value="sidebar">Sidebar</option></select></label><label>Place Smart Filter <select id="layout-filter"><option value="">Choose a saved filter…</option></select></label><button id="layout-add" class="btn primary">Add Placement</button></div>
+   <div id="layout-list" class="curator-list"></div>
+ </section>
+ <section class="curator-section" id="area-presets" aria-label="Presets" hidden>
+   <div class="curator-section-head"><div><h2>Presets</h2><p class="hint">Reusable Smart Filter definitions.</p></div><div class="curator-actions"><button class="btn" id="presets-refresh">Refresh Presets</button><button class="btn" id="presets-paste">Import</button><button class="btn primary" id="presets-new">Save Existing Filter</button></div></div>
+   <div id="preset-create" class="curator-detail curator-workspace" hidden>
+     <div class="curator-section-head"><h3>Save Existing Smart Filter as Preset</h3><button class="btn small" id="preset-create-close">Close</button></div>
+     <label class="curator-field">Choose One Smart Filter<select id="preset-filter-choice"><option value="">Select Smart Filter…</option></select></label>
+     <div class="curator-actions"><button class="btn primary" id="preset-create-save">Save Preset</button></div>
+   </div>
+   <div id="preset-paste-panel" class="curator-detail curator-workspace" hidden>
+     <div class="curator-section-head"><h3>Import Smart Filter Preset</h3><button class="btn small" id="preset-paste-close">Close</button></div>
+     <label class="curator-field">Paste JSON copied from Smart Filters<textarea id="preset-paste-json" rows="9" spellcheck="false" placeholder='{"schema":"panelkeeper-curator-smart-filter/v2",...}'></textarea></label>
+     <label class="curator-field">Or Select a Smart Filter JSON File<input id="preset-paste-file" type="file" accept=".json,application/json"></label>
+     <label class="curator-field">Preset Name (Optional)<input id="preset-import-name" maxlength="120" placeholder="Use Smart Filter name"></label>
+     <div class="curator-actions"><button class="btn primary" id="preset-paste-save">Validate &amp; Save Preset</button></div>
+   </div>
+   <div class="curator-tools"><label>Search Presets<input id="preset-search" type="search" placeholder="Preset name…"></label><label>Show per page<select id="preset-page-size"><option value="5" selected>5</option><option value="10">10</option><option value="25">25</option></select></label></div>
+   <div id="preset-list" class="curator-list"></div><div id="preset-pager" class="curator-pager"></div>
+   <div class="curator-starter-area"><h3>Starter Smart Filter Presets</h3><p class="hint">Open one in the editor to customize and save in Kavita.</p><div id="preset-starters" class="curator-list"></div></div>
+ </section>
+ <section class="curator-section" id="area-import" aria-label="Import and export" hidden>
+   <div class="curator-section-head"><div><h2>Import &amp; Export</h2><p class="hint">Import and export Kavita collections, with a preview of membership changes and series matches before applying.</p></div><button id="export-collections" class="btn">Export Collections</button></div>
+   <p class="hint curator-extractor-link">For Paperback 0.8 and 0.9 backups, use the <a href="https://kenwetech.github.io/Paperback-Collection-Extractor/" target="_blank" rel="noopener noreferrer">Paperback Collection Extractor</a> to prepare a JSON, CSV, or TXT collection file.</p>
+   <div class="curator-tools"><label class="curator-file">Collection file (JSON, CSV, or TXT) <input id="import-file" type="file" accept=".json,.csv,.txt,application/json,text/csv,text/plain"></label><button id="preview-import" class="btn primary">Preview Import</button></div>
+   <div id="import-preview" class="curator-detail" hidden><div class="curator-section-head"><h3>Import Preview</h3><div class="curator-actions"><button id="recheck-import" class="btn">Recheck Matches</button><button id="apply-import" class="btn primary">Apply Selected Matches</button></div></div><p id="import-summary" class="hint"></p><div id="import-results"></div></div>
+   <div id="import-report" class="curator-detail" hidden></div>
+   <div id="legacy-preset-area" class="curator-detail" hidden><h3>Legacy Curator Bundles</h3><p class="hint">Download previously saved Curator bundles.</p><div id="legacy-preset-list" class="curator-list"></div></div>
+ </section>
+</main>
+<footer class="page-version-footer" aria-label="Installed PanelKeeper version">PanelKeeper · Version <span data-page-version>Checking…</span></footer>
+<div class="curator-toast" id="toast" role="status" aria-live="polite" hidden></div>
+<div id="appDialogBackdrop" class="app-dialog-backdrop" aria-hidden="true">
+  <section class="app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="appDialogTitle" aria-describedby="appDialogMessage"><h2 id="appDialogTitle">Curator</h2><div id="appDialogMessage" class="app-dialog-message"></div><div class="curator-dialog-fields" id="dialog-fields"></div><div class="app-dialog-actions"><button id="appDialogCancel" type="button" class="btn dialog-cancel">Cancel</button><button id="appDialogConfirm" type="button" class="btn primary dialog-confirm">Confirm</button></div></section>
+</div>
+</body></html>
