@@ -19,15 +19,16 @@ PanelKeeper works with files that already exist in your configured folders. It d
 - **Image Blacklist and Whitelist:** Manage exact-image matches and visual suggestions to identify unwanted pages, while keeping approved images from being flagged by matching checks.
 - **Loose chapter folders:** Detect eligible image folders and package them as CBZ chapters through the existing QC, processing, and Recovery workflows.
 - **JPEG XL conversion:** Preview JXL pages and convert JXL images inside individual or multiple CBZ files to lossless WebP, with PNG fallback for oversized or incompatible pages. The original archive is retained in Recovery.
-- **Library Manager:** Tracks manga folders and chapter inventory, identifies missing chapter numbers and duplicates, and supports folder renames/merges, chapter renames, and removal to Recovery.
+- **Library Manager:** Tracks manga folders and chapter inventory, identifies missing chapters and duplicates, and supports file maintenance and optional Kavita series matching.
 - **Wanted Chapters:** A separate `/wanted` page tracks missing and broken chapters, pending replacements, additional incoming downloads, and a personal checklist.
+- **Curator:** A dedicated `/curator` page for Kavita collections, Smart Filters, individual presets, dashboard/sidebar placements, and importing or exporting collection memberships.
 - **Studio Merge, Split & Crop:** Assemble selected chapter pages into a new CBZ or split a CBZ/volume into multiple chapters, with page previews, custom split points and output names, or manually remove multiple unwanted internal sections from long webtoon pages. Page edits retain a verified original in Recovery.
 - **Completed-series tracking:** Mark a manga complete to protect existing chapters from automatic replacement and save a fresh chapter baseline. Later successful inventory scans detect previously tracked files that have disappeared, including trailing chapters beyond the current highest number.
 - **Chapter covers:** Select or import a local image and insert it as the first page of existing or new CBZ files. Optional Kavita integration to pull current cover.
 - **ComicInfo metadata:** Choose a global handling policy for CBZ files, **Leave alone** is the default. Update, Remove, Replace, and Upgrade are opt-in policies. Global and per-series templates are available for Replace and Upgrade.
 - **Recovery and review queues:** Preserve displaced files and provide dedicated Conflicts, Attention, and Recovery work areas.
 - **History:** Review processing and QC runs, file changes, review decisions, Recovery activity, and settings or metadata updates. Filter activity, open available related items, and undo eligible **Not an Issue** decisions.
-- **Scheduling and integrations:** Schedule the processing pipeline with configurable automatic QC, and optionally run detection-only full-library QC scans. Optional Kavita integration and Home Assistant webhook notifications are available.
+- **Scheduling and integrations:** Schedule processing and detection-only Full QC scans, integrate with Kavita for series matching, covers and metadata, and send optional Home Assistant notifications.
 
 ## Requirements
 
@@ -182,11 +183,26 @@ A folder that is missing or inaccessible is not treated as an empty manga, and a
 
 ## Wanted Chapters
 
-Open **Wanted Chapters** using the magnifying-glass shortcut before **Overview**, or visit `http://YOUR-PANELKEEPER-HOST:7001/wanted` directly. It uses PanelKeeper's library inventory to show missing chapter numbers and ranges, including per-manga volume handling and missing chapters previously recorded for completed series.
+Open **Wanted Chapters** using the page switcher by clicking the app name next to the logo, or visit `http://YOUR-PANELKEEPER-HOST:7001/wanted` directly. It uses PanelKeeper's library inventory to show missing chapter numbers and ranges, including per-manga volume handling and missing chapters previously recorded for completed series.
 
 **Missing** and **Broken** are counted separately. Broken chapters can be identified from QC findings in the Library or Downloads, or from damaged chapters previously moved to Recovery. The broken-chapter list shows where each copy is located (**In Library**, **In Downloads**, **In Recovery**, or **Recovery expired**). If a broken chapter also occupies a missing-gap position, Wanted identifies the overlap without adding it to the Missing total twice. When removing a higher-numbered broken chapter makes an earlier gap disappear from the inferred range, Wanted can show a separate **possible hidden-gap warning**. You can mark the warning as expected or reopen it later; it does not alter the Missing count.
 
 The page monitors mapped download sources for both **pending replacements** (downloads matching a missing or broken chapter) and **additional incoming chapters**, including manga awaiting their first import. Those totals stay separate, so a replacement is not counted as new incoming content. Search, filter, sort, copy series titles, and maintain a personal chapter checklist with notes. Live monitoring updates the download view while the page is open; **Rescan inventory** uses the existing inventory scan and shows progress beside Live monitoring only while a scan is active. Viewing Wanted does not start the processing pipeline.
+
+## Curator — Kavita Collections & Smart Filters
+
+A dedicated PanelKeeper page for managing Kavita collections, Smart Filters, and their presentation in the dashboard and sidebar. You can open **Curator** using the page switcher by clicking the app name next to the logo, or visit `http://YOUR-PANELKEEPER-HOST:7001/curator` directly.
+
+### Features
+
+- **Collections:** Create, rename, merge, split, and delete collections. Search for series and manage collection memberships individually or in bulk.
+- **Smart Filters:** Create, edit, and manage native Kavita Smart Filters using a readable editor.
+- **Shareable Presets:** Save, import, and export individual Smart Filter presets in JSON format.
+- **Dashboard & Sidebar:** Manage Smart Filter placement, visibility, and ordering.
+- **Import & Export:** Import and export collection data in JSON, CSV, and TXT formats, with matching previews and manual review for ambiguous series.
+- **Paperback Collections:** Import collections extracted from Paperback 0.8 (`.pas4`) and 0.9 (`.pas5`) backups using the [Paperback Collection Extractor](https://kenwetech.github.io/Paperback-Collection-Extractor/).
+
+Curator works with Kavita's native collections and Smart Filters without replacing Kavita's library management or reading features.
 
 ## Studio — Merge, Split, and Page Section Removal
 
@@ -234,7 +250,9 @@ An HTTP success response means Home Assistant responded to the request; it does 
 
 ### Kavita
 
-Kavita connection settings are optional. When configured, PanelKeeper can use Kavita-related series metadata for comicinfo files and pull the main cover to support the available cover integration features. PanelKeeper does not replace Kavita as a reader or server. Triggering a rescan in Kavita can be configured from settings.
+Kavita connection settings are optional. Under **Settings → Kavita Integration**, configure Kavita matching and scan requests. **Library Manager → Library Matching** compares manga folders with Kavita series using verified IDs, compatible library types, bracket-aware titles, and matching folder paths when available. You can review ambiguous matches and link a folder manually. Saved matches also help identify series for cover artwork, ComicInfo metadata, and Kavita rescans. Automatic matching never chooses a Book or Light Novel as a manga solely because the titles agree.
+
+The **Curator** page manages Kavita collections and their members, individual Smart Filters and shareable presets, and dashboard/sidebar placement. Kavita owns the native filter definitions, while Curator provides a readable editor and export format. Kavita integration is not required for PanelKeeper’s regular library processing.
 
 ## Data, backups, and security
 
