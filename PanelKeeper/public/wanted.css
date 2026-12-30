@@ -207,3 +207,13 @@ textarea{resize:vertical}
 .app-dialog-actions{display:flex;justify-content:flex-end;gap:12px;margin-top:22px}
 .app-dialog-actions .btn{min-width:112px;min-height:44px}
 @media(max-width:620px){.app-dialog-backdrop{padding:12px}.app-dialog{width:100%;max-width:520px;max-height:82dvh;padding:19px 16px;border-radius:15px}.app-dialog h2{font-size:19px}.app-dialog-message{font-size:16px}.app-dialog-actions .btn{min-width:0;flex:1 1 0;min-height:50px;font-size:15px}}
+
+.server-pill{display:inline-flex;align-items:center;gap:8px;flex:0 0 auto;padding:6px 11px;border:1px solid #76533b;border-radius:6px;background:#231a12;color:var(--muted);font-size:12px;font-weight:800;white-space:nowrap}
+.server-pill .dot{width:8px;height:8px;border-radius:50%;background:#9a8370}
+.server-pill.good{border-color:#3e7a55;background:#17251a;color:#a9e7bf}
+.server-pill.good .dot{background:var(--good)}
+.server-pill.running{border-color:#9b7444;background:#302316;color:#ffcf7b}
+.server-pill.running .dot{background:var(--warn)}
+.server-pill.bad{border-color:#964d54;background:#2b171a;color:#ffadad}
+.server-pill.bad .dot{background:var(--bad)}
+@media(max-width:520px){.header-inner{flex-wrap:wrap}.server-pill{margin-left:55px}}
